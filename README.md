@@ -4,8 +4,53 @@ A Windows desktop tool for cutting highlights out of OBS recordings. Mark the in
 (OBS chapter markers, or in RoughCut itself, the way you would in DaVinci Resolve), adjust the clip
 around each one, name the clips, and export each clip as its own file.
 
-Right now RoughCut is a **gallery**: every piece of the interface shown on its own with made-up
-recordings, so the layout can be agreed before the editor is wired to real video.
+RoughCut is being built in two places:
+
+- **The app** is a single Windows program written in Rust. Today it opens a recording and plays
+  it: play and pause, seeking and scrubbing on the timeline, stepping one frame at a time. Marking,
+  clips and export come next.
+- **The gallery** is the Python prototype of the interface: every piece shown on its own with
+  made-up recordings. It stays the reference for the look and the clip rules until the app has
+  taken them over.
+
+## Use the app
+
+RoughCut is one file, `roughcut.exe`, with nothing to install. It runs on Windows 10 and 11.
+
+- Start it and choose **Open** to pick a recording, or drop a recording onto `roughcut.exe`.
+- The first start takes a moment: RoughCut unpacks its video tools (FFmpeg and mpv) into
+  `%LOCALAPPDATA%\RoughCut\tools`. Later starts are immediate.
+- **About** shows the versions and licences of what is built in and where their source is.
+
+## Work on the app
+
+You need the Rust toolchain named in `rust-toolchain.toml` (rustup installs it on first use),
+`cargo-deny` and `cargo-machete`.
+
+```
+cargo xtask fetch-tools
+cargo run -p roughcut
+cargo run -p roughcut -- "D:\recordings\training.mp4" --volume 0.5
+cargo run -p roughcut -- --mpv-version
+cargo xtask gate
+```
+
+`cargo xtask fetch-tools` comes first: it downloads the pinned builds of FFmpeg and libmpv into
+`target\tools`, and the app cannot be built or tested without them. To use tools from another
+folder, set `ROUGHCUT_TOOLS` to it.
+
+`cargo xtask gate` is the check before every commit: formatting, all tests, clippy, the dependency
+rules, licences and advisories, and unused dependencies. It prints one line when everything passes.
+
+The other developer commands:
+
+| Command | What it does |
+|---|---|
+| `cargo xtask check-deps` | checks which crate may depend on which, and that only `rc-platform` contains `unsafe` |
+| `cargo xtask pack-tools` | packs the fetched tools into the bundle a release carries |
+| `cargo xtask notices` | writes the licence notices of everything a release contains |
+| `cargo xtask dist` | builds `dist\roughcut.exe` with the tools inside, and checks what it imports |
+| `cargo xtask check-imports dist\roughcut.exe` | checks that an exe needs nothing a clean PC lacks |
 
 ## Open the gallery
 
@@ -26,7 +71,7 @@ Saving the gallery window itself (`roughcut/gallery/app.py`, `reloader.py`, `__m
 the gallery on the same story and theme; if the saved file doesn't load, the error shows instead and
 the gallery stays open until it's fixed.
 
-## Tests
+The gallery's tests:
 
 ```
 python -m unittest discover -s tests
@@ -35,3 +80,5 @@ python -m unittest discover -s tests
 ## Licence
 
 RoughCut is free software under the GNU General Public License v3.0; see [LICENSE](LICENSE).
+It includes FFmpeg and mpv, both under the GPL; a release carries their licence texts and says
+where their source is, in `NOTICES.txt` and in About.
