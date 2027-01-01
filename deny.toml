@@ -5,7 +5,10 @@ all-features = true
 [advisories]
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and reaches RoughCut only through Slint 1.19.1, which has no release without it" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained and reaches RoughCut only through Slint's build tools, which have no release without it" },
+]
 
 [licenses]
 allow = [
@@ -19,10 +22,15 @@ allow = [
     "Unicode-3.0",
     "MPL-2.0",
     "CC0-1.0",
+    "BSL-1.0",
+    "GPL-3.0-only",
 ]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"
-exceptions = []
+exceptions = [
+    { crate = "libmpv2", allow = ["LGPL-2.1"] },
+    { crate = "libmpv2-sys", allow = ["LGPL-2.1"] },
+]
 
 [licenses.private]
 ignore = true
