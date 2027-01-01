@@ -167,7 +167,7 @@ pub trait DrawSteps<Proof> {
     fn image_is_in_the_window(&self) -> bool;
     fn viewer(&self) -> Option<Size>;
     fn libmpv_called_back_since_the_last_render(&self) -> bool;
-    fn news_of_libmpv(&mut self) -> u64;
+    fn news_of_libmpv(&mut self, current: &Proof) -> u64;
     fn resize(&mut self, current: &Proof, to: Size) -> Resized;
     fn let_libmpv_draw(&mut self, current: &Proof, what: Draws);
     fn put_the_image_in_the_window(&mut self, current: &Proof);
@@ -175,7 +175,7 @@ pub trait DrawSteps<Proof> {
 
 pub fn draw_in_order<Proof>(steps: &mut impl DrawSteps<Proof>, current: &Proof) {
     let libmpv_called_back_since_the_last_render = steps.libmpv_called_back_since_the_last_render();
-    let libmpv_has_a_new_frame = a_new_frame_is_among(steps.news_of_libmpv());
+    let libmpv_has_a_new_frame = a_new_frame_is_among(steps.news_of_libmpv(current));
     let pass = Pass::planned(
         steps.canvas(),
         steps.image_is_in_the_window(),
@@ -200,14 +200,12 @@ pub trait TeardownSteps<Proof> {
     fn tell_that_the_window_closes(&mut self);
     fn take_the_image_out_of_the_window(&mut self);
     fn free_the_render_context(&mut self, current: &Proof);
-    fn delete_the_canvas(&mut self, current: &Proof);
 }
 
 pub fn tear_down_in_order<Proof>(steps: &mut impl TeardownSteps<Proof>, current: &Proof) {
     steps.tell_that_the_window_closes();
     steps.take_the_image_out_of_the_window();
     steps.free_the_render_context(current);
-    steps.delete_the_canvas(current);
 }
 
 #[cfg(test)]
@@ -501,7 +499,6 @@ mod tests {
         ToldThatTheWindowCloses,
         ImageTakenOutOfTheWindow,
         RenderContextFreed,
-        CanvasDeleted,
     }
 
     struct Recorded {
@@ -546,7 +543,7 @@ mod tests {
             false
         }
 
-        fn news_of_libmpv(&mut self) -> u64 {
+        fn news_of_libmpv(&mut self, _current: &()) -> u64 {
             self.steps.borrow_mut().push(Step::AskedLibmpvForItsNews);
             if self.libmpv_has_a_new_frame {
                 mpv::A_NEW_FRAME_WAITS
@@ -584,10 +581,6 @@ mod tests {
 
         fn free_the_render_context(&mut self, _current: &()) {
             self.steps.borrow_mut().push(Step::RenderContextFreed);
-        }
-
-        fn delete_the_canvas(&mut self, _current: &()) {
-            self.steps.borrow_mut().push(Step::CanvasDeleted);
         }
     }
 
@@ -667,7 +660,6 @@ mod tests {
                 Step::ToldThatTheWindowCloses,
                 Step::ImageTakenOutOfTheWindow,
                 Step::RenderContextFreed,
-                Step::CanvasDeleted,
             ]
         );
     }

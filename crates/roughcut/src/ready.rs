@@ -61,7 +61,7 @@ fn the_tools_start(
     let Err(unloaded) = mpv::version(&Library::in_folder(folder)) else {
         return Ok(());
     };
-    match the_graphics_component_that_is_missing(rc_platform::load) {
+    match the_graphics_component_that_is_missing(rc_platform::load_from_windows_own_folder) {
         Some(component) => {
             graphics_component_missing.set(Some(component));
             Ok(())

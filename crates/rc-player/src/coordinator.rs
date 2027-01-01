@@ -624,6 +624,7 @@ mod tests {
         seeks_numbered: RefCell<Vec<i64>>,
         seeks_told_to_have_begun: Cell<usize>,
         news: RefCell<VecDeque<Result<News, Trouble>>>,
+        times_asked_whether_it_seeks_or_where_it_stands: Cell<u32>,
         seeking: RefCell<Result<bool, Unread>>,
         position: RefCell<Result<Duration, Unread>>,
         volume: RefCell<Result<f64, Unread>>,
@@ -639,6 +640,7 @@ mod tests {
                 seeks_numbered: RefCell::default(),
                 seeks_told_to_have_begun: Cell::new(0),
                 news: RefCell::default(),
+                times_asked_whether_it_seeks_or_where_it_stands: Cell::new(0),
                 seeking: RefCell::new(Ok(false)),
                 position: RefCell::new(Ok(position)),
                 volume: RefCell::new(Ok(0.0)),
@@ -698,10 +700,14 @@ mod tests {
         }
 
         fn is_seeking(&self) -> Result<bool, Unread> {
+            self.times_asked_whether_it_seeks_or_where_it_stands
+                .set(self.times_asked_whether_it_seeks_or_where_it_stands.get() + 1);
             self.seeking.borrow().clone()
         }
 
         fn position(&self) -> Result<Duration, Unread> {
+            self.times_asked_whether_it_seeks_or_where_it_stands
+                .set(self.times_asked_whether_it_seeks_or_where_it_stands.get() + 1);
             self.position.borrow().clone()
         }
 
@@ -2314,7 +2320,7 @@ mod tests {
     }
 
     #[test]
-    fn what_libmpv_tells_between_what_the_window_asks_is_shown() {
+    fn what_libmpv_tells_before_the_window_asks_anything_is_shown() {
         let libmpv = ScriptedLibmpv::standing_at(Duration::from_millis(33));
         libmpv.news.borrow_mut().extend([
             Ok(News::Paused(true)),
@@ -2820,5 +2826,9 @@ mod tests {
         closing_later.join().unwrap();
         assert!(ended.is_ok(), "{ended:?}");
         assert_eq!(libmpv.sent.take().len(), 7);
+        assert_eq!(
+            libmpv.times_asked_whether_it_seeks_or_where_it_stands.get(),
+            0
+        );
     }
 }

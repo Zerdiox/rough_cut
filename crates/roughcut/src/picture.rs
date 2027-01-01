@@ -91,7 +91,6 @@ impl Picture {
         let mut libmpv = match made.returned {
             Ok(libmpv) => libmpv,
             Err(unmade) => {
-                canvas.delete_once_its_image_is_out_of_the_window(current);
                 return Err(Error::NoRenderContext(unmade));
             }
         };
@@ -120,11 +119,11 @@ impl Picture {
         draw_in_order(&mut this_pass, current);
     }
 
-    fn report_the_swap(&mut self) {
+    fn report_the_swap(&mut self, current: &ContextSlintMadeCurrent<'_>) {
         if let Some(drawing) = &mut self.drawing
             && mem::take(&mut drawing.libmpv_drew_in_this_pass)
         {
-            drawing.libmpv.report_swap();
+            drawing.libmpv.report_swap(current);
         }
     }
 
@@ -180,8 +179,8 @@ impl DrawSteps<ContextSlintMadeCurrent<'_>> for ThisPass<'_> {
         self.redraws.libmpv_called_back_since_the_last_render()
     }
 
-    fn news_of_libmpv(&mut self) -> u64 {
-        self.drawing.libmpv.update()
+    fn news_of_libmpv(&mut self, current: &ContextSlintMadeCurrent<'_>) -> u64 {
+        self.drawing.libmpv.update(current)
     }
 
     fn resize(&mut self, current: &ContextSlintMadeCurrent<'_>, to: Size) -> Resized {
@@ -200,9 +199,11 @@ impl DrawSteps<ContextSlintMadeCurrent<'_>> for ThisPass<'_> {
             .canvas
             .while_opengl_is_as_libmpv_expects(current, |target| {
                 self.redraws.a_render_begins();
-                self.drawing
-                    .libmpv
-                    .render(&target, TOP_OF_THE_PICTURE_IN_THE_FIRST_ROW_OF_THE_TEXTURE)
+                self.drawing.libmpv.render(
+                    current,
+                    &target,
+                    TOP_OF_THE_PICTURE_IN_THE_FIRST_ROW_OF_THE_TEXTURE,
+                )
             });
         self.drawing.libmpv_drew_in_this_pass = true;
         self.drawn
@@ -251,16 +252,10 @@ impl TeardownSteps<ContextSlintMadeCurrent<'_>> for Leaving<'_> {
             return;
         };
         let freed = canvas.while_opengl_is_as_libmpv_expects(current, move |_target| {
-            libmpv.free_while_the_windows_context_is_current();
+            libmpv.free(current);
         });
         self.drawn.libmpv_lost_its_render_context();
         tell_of_opengl_errors(self.drawn, &freed, "freed its render context");
-    }
-
-    fn delete_the_canvas(&mut self, current: &ContextSlintMadeCurrent<'_>) {
-        if let Some(canvas) = self.canvas.take() {
-            canvas.delete_once_its_image_is_out_of_the_window(current);
-        }
     }
 }
 
@@ -274,8 +269,8 @@ impl DrawnWithTheWindow for Picture {
         self.draw(current);
     }
 
-    fn the_window_was_drawn(&mut self) {
-        self.report_the_swap();
+    fn the_window_was_drawn(&mut self, current: &ContextSlintMadeCurrent<'_>) {
+        self.report_the_swap(current);
     }
 
     fn rendering_is_torn_down(&mut self, current: &ContextSlintMadeCurrent<'_>) {

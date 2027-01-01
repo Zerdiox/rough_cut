@@ -773,6 +773,57 @@ mod tests {
     }
 
     #[test]
+    fn played_to_its_end_the_recording_rests_on_its_last_frame_and_play_starts_it_again() {
+        let mut player = Windowless::on_the_numbered_clip();
+        let half_a_second_before_the_end = LAST_NUMBERED_FRAME - 30;
+        player.ask(player.seek_to_rest_at_frame(half_a_second_before_the_end));
+        assert!(
+            player
+                .shown_at_rest()
+                .is_frame(half_a_second_before_the_end)
+        );
+
+        player.ask(Windowless::play());
+        let waited_until = Instant::now() + Duration::from_secs(15);
+        let mut shown = player.shown_now();
+        while !(shown.is_frame(LAST_NUMBERED_FRAME) && player.is_shown_as_playing() == Some(false))
+        {
+            assert!(
+                Instant::now() < waited_until,
+                "the recording did not come to rest on its last frame: {shown:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+            shown = player.shown_now();
+        }
+
+        player.ask(Command::StepBack {
+            viewer_width: VIEWER_WIDTH,
+        });
+        let one_back = player.shown_at_rest();
+        assert!(one_back.is_frame(LAST_NUMBERED_FRAME - 1), "{one_back:?}");
+        player.ask(Command::StepForward {
+            viewer_width: VIEWER_WIDTH,
+        });
+        let at_the_end_again = player.shown_at_rest();
+        assert!(
+            at_the_end_again.is_frame(LAST_NUMBERED_FRAME),
+            "{at_the_end_again:?}"
+        );
+
+        player.ask(Windowless::play());
+        thread::sleep(Duration::from_millis(700));
+        assert_eq!(player.is_shown_as_playing(), Some(true));
+        player.ask(Command::Pause);
+        let from_the_beginning = player.shown_at_rest();
+        assert!(
+            from_the_beginning
+                .number_in_the_picture
+                .is_some_and(|frame| frame < 300),
+            "{from_the_beginning:?}"
+        );
+    }
+
+    #[test]
     fn a_pause_holds_the_picture_and_the_label_where_playing_stopped() {
         let mut player = Windowless::on_the_numbered_clip();
         player.ask(player.seek_to_rest_at_frame(600));

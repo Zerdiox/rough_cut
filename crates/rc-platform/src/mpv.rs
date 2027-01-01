@@ -1,7 +1,9 @@
 use crate::opengl::{AddressOf, Canvas, ContextSlintMadeCurrent, Target, Worked};
 use libmpv2_sys as sys;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::io;
 use std::mem;
+use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +42,8 @@ pub enum Error {
     ZeroByteIn(String),
     #[error("libmpv answered in text that is not UTF-8")]
     AnswerNotUtf8,
+    #[error("libmpv said it answered and gave nothing")]
+    NoAnswer,
     #[error("libmpv gave no player")]
     NoPlayer,
     #[error("libmpv gave no render context")]
@@ -143,10 +147,17 @@ fn for_libmpv(text: &str) -> Result<CString, Error> {
     CString::new(text).map_err(|_| Error::ZeroByteIn(text.to_owned()))
 }
 
+pub struct Loaded(());
+
+pub fn load_from(file_with_its_full_path: &Path) -> io::Result<Loaded> {
+    crate::load_with_what_it_needs_from_its_own_folder_and_windows(file_with_its_full_path)?;
+    Ok(Loaded(()))
+}
+
 pub struct Starting(Core);
 
 impl Starting {
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(_libmpv_is_loaded: &Loaded) -> Result<Self, Error> {
         let handle = unsafe { sys::mpv_create() };
         let handle = NonNull::new(handle).ok_or(Error::NoPlayer)?;
         Ok(Self(Core {
@@ -155,7 +166,7 @@ impl Starting {
         }))
     }
 
-    pub fn set_option(&self, name: &str, value: &str) -> Result<(), Error> {
+    pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), Error> {
         let name = for_libmpv(name)?;
         let value = for_libmpv(value)?;
         done(unsafe {
@@ -249,7 +260,7 @@ impl Commands {
             )
         })?;
         if answer.is_null() {
-            return Err(Error::AnswerNotUtf8);
+            return Err(Error::NoAnswer);
         }
         let text = unsafe { CStr::from_ptr(answer) }
             .to_str()
@@ -345,7 +356,7 @@ fn read(event: &sys::mpv_event) -> Option<Result<Event, Error>> {
         }
         sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
             let property = unsafe { event.data.cast::<sys::mpv_event_property>().as_ref() };
-            property.map_or(Ok(Event::Other), property_change)
+            Ok(property.map_or(Event::Other, property_change))
         }
         _ => Ok(Event::Other),
     })
@@ -367,14 +378,13 @@ fn end_of_file(end: &sys::mpv_event_end_file) -> Event {
     })
 }
 
-fn property_change(property: &sys::mpv_event_property) -> Result<Event, Error> {
+fn property_change(property: &sys::mpv_event_property) -> Event {
     if property.name.is_null() {
-        return Ok(Event::Other);
+        return Event::Other;
     }
-    let name = unsafe { CStr::from_ptr(property.name) }
-        .to_str()
-        .map_err(|_| Error::AnswerNotUtf8)?
-        .to_owned();
+    let Ok(name) = unsafe { CStr::from_ptr(property.name) }.to_str() else {
+        return Event::Other;
+    };
     let change = if property.format == sys::mpv_format_MPV_FORMAT_NONE || property.data.is_null() {
         PropertyData::None
     } else {
@@ -384,12 +394,11 @@ fn property_change(property: &sys::mpv_event_property) -> Result<Event, Error> {
                 if text.is_null() {
                     PropertyData::None
                 } else {
-                    PropertyData::Str(
-                        unsafe { CStr::from_ptr(text) }
-                            .to_str()
-                            .map_err(|_| Error::AnswerNotUtf8)?
-                            .to_owned(),
-                    )
+                    unsafe { CStr::from_ptr(text) }
+                        .to_str()
+                        .map_or(PropertyData::OfAnotherKind, |text| {
+                            PropertyData::Str(text.to_owned())
+                        })
                 }
             }
             sys::mpv_format_MPV_FORMAT_INT64 => {
@@ -401,7 +410,10 @@ fn property_change(property: &sys::mpv_event_property) -> Result<Event, Error> {
             _ => PropertyData::OfAnotherKind,
         }
     };
-    Ok(Event::PropertyChange { name, change })
+    Event::PropertyChange {
+        name: name.to_owned(),
+        change,
+    }
 }
 
 pub const A_NEW_FRAME_WAITS: u64 = sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u64;
@@ -479,26 +491,27 @@ impl RenderCalls for OfLibmpv {
     }
 }
 
-struct InOrder<L: RenderCalls> {
+struct InOrder<L: RenderCalls, K> {
     libmpv: L,
     called_back: Option<Box<UpdateCallback>>,
+    kept_until_this_is_freed: Option<K>,
     freed: bool,
 }
 
-impl<L: RenderCalls> InOrder<L> {
-    fn new(libmpv: L) -> Self {
+impl<L: RenderCalls, K> InOrder<L, K> {
+    fn new(libmpv: L, kept_until_this_is_freed: K) -> Self {
         Self {
             libmpv,
             called_back: None,
+            kept_until_this_is_freed: Some(kept_until_this_is_freed),
             freed: false,
         }
     }
 
     fn call_back(&mut self, callback: UpdateCallback) {
-        let kept_where_libmpv_finds_it = Box::new(callback);
-        self.libmpv.call_back(Some(&kept_where_libmpv_finds_it));
-        let no_longer_called = self.called_back.replace(kept_where_libmpv_finds_it);
-        drop(no_longer_called);
+        let called_until_now = self.called_back.replace(Box::new(callback));
+        self.libmpv.call_back(self.called_back.as_deref());
+        drop(called_until_now);
     }
 
     fn call_nothing_back(&mut self) {
@@ -514,31 +527,25 @@ impl<L: RenderCalls> InOrder<L> {
         self.call_nothing_back();
         self.libmpv.free();
         self.freed = true;
+        drop(self.kept_until_this_is_freed.take());
     }
 }
 
-impl<L: RenderCalls> Drop for InOrder<L> {
+impl<L: RenderCalls, K> Drop for InOrder<L, K> {
     fn drop(&mut self) {
-        if !self.freed {
-            self.call_nothing_back();
+        if self.freed {
+            return;
         }
-    }
-}
-
-pub struct RenderContext {
-    in_order: InOrder<OfLibmpv>,
-    player_that_may_only_go_once_this_is_freed: Option<Commands>,
-}
-
-impl Drop for RenderContext {
-    fn drop(&mut self) {
-        if let Some(player_of_a_render_context_never_freed) =
-            self.player_that_may_only_go_once_this_is_freed.take()
+        self.call_nothing_back();
+        if let Some(never_let_go_because_this_was_never_freed) =
+            self.kept_until_this_is_freed.take()
         {
-            mem::forget(player_of_a_render_context_never_freed);
+            mem::forget(never_let_go_because_this_was_never_freed);
         }
     }
 }
+
+pub struct RenderContext(InOrder<OfLibmpv, Commands>);
 
 unsafe extern "C" fn address_libmpv_asks_for_while_its_render_context_is_made(
     lent: *mut c_void,
@@ -589,43 +596,47 @@ impl RenderContext {
                 )
             })?;
             let made = NonNull::new(made).ok_or(Error::NoRenderContext)?;
-            Ok(Self {
-                in_order: InOrder::new(OfLibmpv(made)),
-                player_that_may_only_go_once_this_is_freed: Some(player.clone()),
-            })
+            Ok(Self(InOrder::new(OfLibmpv(made), player.clone())))
         })
     }
 
     pub fn call_back(&mut self, callback: impl Fn() + Send + Sync + 'static) {
-        self.in_order.call_back(Box::new(callback));
+        self.0.call_back(Box::new(callback));
     }
 
-    pub fn update(&self) -> u64 {
-        self.in_order.libmpv.update()
+    pub fn update(&self, _current: &ContextSlintMadeCurrent<'_>) -> u64 {
+        self.0.libmpv.update()
     }
 
-    pub fn render(&self, target: &Target, top_row_first: bool) -> Result<(), Error> {
-        self.in_order.libmpv.render(target, top_row_first)
+    pub fn render(
+        &self,
+        _current: &ContextSlintMadeCurrent<'_>,
+        target: &Target,
+        top_row_first: bool,
+    ) -> Result<(), Error> {
+        self.0.libmpv.render(target, top_row_first)
     }
 
-    pub fn report_swap(&self) {
-        self.in_order.libmpv.report_swap();
+    pub fn report_swap(&self, _current: &ContextSlintMadeCurrent<'_>) {
+        self.0.libmpv.report_swap();
     }
 
-    pub fn free_while_the_windows_context_is_current(mut self) {
-        self.in_order.free();
-        drop(self.player_that_may_only_go_once_this_is_freed.take());
+    pub fn free(mut self, _current: &ContextSlintMadeCurrent<'_>) {
+        self.0.free();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Error, InOrder, NotStarted, PINNED_VERSION, RenderCalls, UpdateCallback,
-        refuse_any_build_but_the_pinned_one,
+        EndOfFile, Error, Event, InOrder, NotStarted, PINNED_VERSION, PropertyData, RenderCalls,
+        UpdateCallback, code, read, refuse_any_build_but_the_pinned_one,
     };
     use crate::opengl::Target;
-    use std::cell::RefCell;
+    use libmpv2_sys as sys;
+    use std::cell::{Cell, RefCell};
+    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::ptr;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -689,14 +700,24 @@ mod tests {
         }
     }
 
+    struct KeptUntilFreed(Rc<Cell<bool>>);
+
+    impl Drop for KeptUntilFreed {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
     struct Stage {
+        what_was_kept_is_let_go: Rc<Cell<bool>>,
         calls: Rc<RefCell<Vec<Asked>>>,
         callbacks_alive: Rc<RefCell<Vec<Arc<AtomicBool>>>>,
     }
 
     impl Stage {
-        fn new() -> (Self, InOrder<Recorded>) {
+        fn new() -> (Self, InOrder<Recorded, KeptUntilFreed>) {
             let stage = Self {
+                what_was_kept_is_let_go: Rc::default(),
                 calls: Rc::default(),
                 callbacks_alive: Rc::default(),
             };
@@ -704,7 +725,8 @@ mod tests {
                 calls: Rc::clone(&stage.calls),
                 callbacks_alive: Rc::clone(&stage.callbacks_alive),
             };
-            (stage, InOrder::new(recorded))
+            let kept = KeptUntilFreed(Rc::clone(&stage.what_was_kept_is_let_go));
+            (stage, InOrder::new(recorded, kept))
         }
 
         fn a_callback() -> UpdateCallback {
@@ -830,5 +852,231 @@ mod tests {
             .filter(|call| matches!(call, Asked::Free { .. }))
             .count();
         assert_eq!(freed, 1);
+    }
+
+    #[test]
+    fn what_a_render_context_keeps_is_let_go_once_it_is_freed() {
+        let (stage, mut render_context) = Stage::new();
+
+        render_context.free();
+
+        assert!(stage.what_was_kept_is_let_go.get());
+    }
+
+    #[test]
+    fn what_a_render_context_keeps_is_never_let_go_when_it_is_dropped_without_being_freed() {
+        let (stage, render_context) = Stage::new();
+
+        drop(render_context);
+
+        assert!(!stage.what_was_kept_is_let_go.get());
+    }
+
+    fn event(id: sys::mpv_event_id, error: i32, data: *mut c_void) -> sys::mpv_event {
+        sys::mpv_event {
+            event_id: id,
+            error,
+            reply_userdata: 0,
+            data,
+        }
+    }
+
+    fn end_of_file(reason: sys::mpv_end_file_reason, error: i32) -> sys::mpv_event_end_file {
+        sys::mpv_event_end_file {
+            reason,
+            error,
+            playlist_entry_id: 1,
+            playlist_insert_id: 0,
+            playlist_insert_num_entries: 0,
+        }
+    }
+
+    fn change_of(
+        name: &CStr,
+        format: sys::mpv_format,
+        data: *mut c_void,
+    ) -> sys::mpv_event_property {
+        sys::mpv_event_property {
+            name: name.as_ptr(),
+            format,
+            data,
+        }
+    }
+
+    #[test]
+    fn no_event_within_the_wait_is_nothing_to_tell() {
+        let nothing = event(sys::mpv_event_id_MPV_EVENT_NONE, 0, ptr::null_mut());
+
+        assert_eq!(read(&nothing), None);
+    }
+
+    #[test]
+    fn events_without_anything_attached_are_told_by_their_kind() {
+        for (id, told) in [
+            (sys::mpv_event_id_MPV_EVENT_SHUTDOWN, Event::Shutdown),
+            (sys::mpv_event_id_MPV_EVENT_START_FILE, Event::StartFile),
+            (sys::mpv_event_id_MPV_EVENT_FILE_LOADED, Event::FileLoaded),
+            (sys::mpv_event_id_MPV_EVENT_SEEK, Event::Seek),
+            (
+                sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART,
+                Event::PlaybackRestart,
+            ),
+            (
+                sys::mpv_event_id_MPV_EVENT_QUEUE_OVERFLOW,
+                Event::QueueOverflow,
+            ),
+            (sys::mpv_event_id_MPV_EVENT_IDLE, Event::Other),
+        ] {
+            assert_eq!(read(&event(id, 0, ptr::null_mut())), Some(Ok(told)));
+        }
+    }
+
+    #[test]
+    fn an_error_attached_to_an_event_is_told_as_that_error() {
+        let failed = event(
+            sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART,
+            code::PROPERTY_ERROR,
+            ptr::null_mut(),
+        );
+
+        assert_eq!(read(&failed), Some(Err(Error::Code(code::PROPERTY_ERROR))));
+    }
+
+    #[test]
+    fn a_file_that_ended_is_told_with_why_it_ended() {
+        for (reason, told) in [
+            (
+                sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF,
+                EndOfFile::ReachedItsEnd,
+            ),
+            (
+                sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP,
+                EndOfFile::Stopped,
+            ),
+            (
+                sys::mpv_end_file_reason_MPV_END_FILE_REASON_QUIT,
+                EndOfFile::Quit,
+            ),
+            (
+                sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT,
+                EndOfFile::Redirected,
+            ),
+        ] {
+            let mut ended = end_of_file(reason, 0);
+            let told_by_libmpv = event(
+                sys::mpv_event_id_MPV_EVENT_END_FILE,
+                0,
+                (&raw mut ended).cast(),
+            );
+
+            assert_eq!(read(&told_by_libmpv), Some(Ok(Event::EndFile(told))));
+        }
+    }
+
+    #[test]
+    fn a_file_that_ended_in_failure_is_told_apart_from_an_error_attached_to_an_event() {
+        let mut ended = end_of_file(
+            sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR,
+            code::UNKNOWN_FORMAT,
+        );
+        let told_by_libmpv = event(
+            sys::mpv_event_id_MPV_EVENT_END_FILE,
+            0,
+            (&raw mut ended).cast(),
+        );
+
+        assert_eq!(
+            read(&told_by_libmpv),
+            Some(Ok(Event::EndFile(EndOfFile::Failed(Error::Code(
+                code::UNKNOWN_FORMAT
+            )))))
+        );
+    }
+
+    #[test]
+    fn a_property_that_changed_is_told_with_its_name_and_its_value_as_asked_for() {
+        let mut seconds = 12.5_f64;
+        let mut dropped = 3_i64;
+        let mut paused: *const c_char = c"yes".as_ptr();
+        for (name, format, data, told) in [
+            (
+                c"time-pos",
+                sys::mpv_format_MPV_FORMAT_DOUBLE,
+                (&raw mut seconds).cast::<c_void>(),
+                PropertyData::Double(12.5),
+            ),
+            (
+                c"frame-drop-count",
+                sys::mpv_format_MPV_FORMAT_INT64,
+                (&raw mut dropped).cast::<c_void>(),
+                PropertyData::Int64(3),
+            ),
+            (
+                c"pause",
+                sys::mpv_format_MPV_FORMAT_STRING,
+                (&raw mut paused).cast::<c_void>(),
+                PropertyData::Str("yes".to_owned()),
+            ),
+            (
+                c"time-pos",
+                sys::mpv_format_MPV_FORMAT_NONE,
+                ptr::null_mut(),
+                PropertyData::None,
+            ),
+            (
+                c"pause",
+                sys::mpv_format_MPV_FORMAT_FLAG,
+                (&raw mut dropped).cast::<c_void>(),
+                PropertyData::OfAnotherKind,
+            ),
+        ] {
+            let mut changed = change_of(name, format, data);
+            let told_by_libmpv = event(
+                sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE,
+                0,
+                (&raw mut changed).cast(),
+            );
+
+            assert_eq!(
+                read(&told_by_libmpv),
+                Some(Ok(Event::PropertyChange {
+                    name: name.to_str().unwrap().to_owned(),
+                    change: told,
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_utf_8_in_a_change_of_a_property_is_no_failure() {
+        let not_utf_8 = CString::new([0xff_u8, 0xfe]).unwrap();
+        let mut said: *const c_char = not_utf_8.as_ptr();
+        let mut value_unreadable = change_of(
+            c"pause",
+            sys::mpv_format_MPV_FORMAT_STRING,
+            (&raw mut said).cast(),
+        );
+        let mut name_unreadable =
+            change_of(&not_utf_8, sys::mpv_format_MPV_FORMAT_NONE, ptr::null_mut());
+
+        assert_eq!(
+            read(&event(
+                sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE,
+                0,
+                (&raw mut value_unreadable).cast(),
+            )),
+            Some(Ok(Event::PropertyChange {
+                name: "pause".to_owned(),
+                change: PropertyData::OfAnotherKind,
+            }))
+        );
+        assert_eq!(
+            read(&event(
+                sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE,
+                0,
+                (&raw mut name_unreadable).cast(),
+            )),
+            Some(Ok(Event::Other))
+        );
     }
 }

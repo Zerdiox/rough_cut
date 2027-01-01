@@ -16,7 +16,7 @@ pub mod redraw;
 pub mod timing;
 pub mod volume;
 
-use rc_platform::mpv::{self, Starting, code};
+use rc_platform::mpv::{self, Loaded, Starting, code};
 use std::io;
 use std::path::{self, Path, PathBuf};
 
@@ -84,15 +84,15 @@ impl Library {
         }
     }
 
-    fn load(&self) -> Result<(), Error> {
+    fn load(&self) -> Result<Loaded, Error> {
         let file = file_in(&self.folder)?;
-        rc_platform::load(&file).map_err(|source| Error::NotInFolder { file, source })
+        mpv::load_from(&file).map_err(|source| Error::NotInFolder { file, source })
     }
 }
 
 pub fn version(library: &Library) -> Result<String, Error> {
-    library.load()?;
-    let starting = Starting::new().map_err(Error::NotStarted)?;
+    let loaded = library.load()?;
+    let mut starting = Starting::new(&loaded).map_err(Error::NotStarted)?;
     for output in [VIDEO_OUTPUT_OPTION, SOUND_OUTPUT_OPTION] {
         starting
             .set_option(output, NO_OUTPUT)

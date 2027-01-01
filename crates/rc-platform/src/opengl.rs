@@ -53,7 +53,7 @@ pub enum Error {
 pub trait DrawnWithTheWindow {
     fn rendering_was_set_up(&mut self, current: Option<&ContextSlintMadeCurrent<'_>>);
     fn the_window_is_about_to_be_drawn(&mut self, current: &ContextSlintMadeCurrent<'_>);
-    fn the_window_was_drawn(&mut self);
+    fn the_window_was_drawn(&mut self, current: &ContextSlintMadeCurrent<'_>);
     fn rendering_is_torn_down(&mut self, current: &ContextSlintMadeCurrent<'_>);
 }
 
@@ -70,7 +70,9 @@ pub fn draw_with_the_window(
             (RenderingState::BeforeRendering, Some(current)) => {
                 drawn.the_window_is_about_to_be_drawn(&current);
             }
-            (RenderingState::AfterRendering, _) => drawn.the_window_was_drawn(),
+            (RenderingState::AfterRendering, Some(current)) => {
+                drawn.the_window_was_drawn(&current);
+            }
             (RenderingState::RenderingTeardown, Some(current)) => {
                 drawn.rendering_is_torn_down(&current);
             }
@@ -115,11 +117,11 @@ impl Size {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Target {
-    pub framebuffer: i32,
-    pub width: i32,
-    pub height: i32,
+    pub(crate) framebuffer: i32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +158,7 @@ impl Canvas {
         match canvas.with_slints_state_put_aside(|| canvas.make_room_for(size)) {
             Ok(()) => Ok(canvas),
             Err(no_room) => {
-                canvas.delete_once_its_image_is_out_of_the_window(current);
+                canvas.delete_before_any_image_of_it_was_handed_out(current);
                 Err(no_room)
             }
         }
@@ -208,10 +210,7 @@ impl Canvas {
             .build()
     }
 
-    pub fn delete_once_its_image_is_out_of_the_window(
-        self,
-        _current: &ContextSlintMadeCurrent<'_>,
-    ) {
+    fn delete_before_any_image_of_it_was_handed_out(self, _current: &ContextSlintMadeCurrent<'_>) {
         self.functions.delete_framebuffer(self.framebuffer);
         self.functions.delete_texture(self.texture);
     }

@@ -42,8 +42,8 @@ impl Player {
         library: &Library,
         options: &[StartOption],
     ) -> Result<(Self, Controls, Unheard), Error> {
-        library.load()?;
-        let starting = Starting::new().map_err(Error::NotStarted)?;
+        let loaded = library.load()?;
+        let mut starting = Starting::new(&loaded).map_err(Error::NotStarted)?;
         options::set_all(options, |name, value| starting.set_option(name, value)).map_err(
             |(Refused { option, value }, why)| Error::OptionRefused { option, value, why },
         )?;
