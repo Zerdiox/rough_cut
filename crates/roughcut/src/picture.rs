@@ -25,6 +25,7 @@ pub struct Picture {
     redraws: Arc<RedrawRequests>,
     tell_whether_it_can_be_drawn: SyncSender<Result<(), Error>>,
     drawn: Rc<Drawn>,
+    tell_that_the_window_closes: Box<dyn Fn()>,
     drawing: Option<Drawing>,
 }
 
@@ -33,6 +34,7 @@ impl Picture {
         window: &MainWindow,
         player: Renders,
         drawn: Rc<Drawn>,
+        tell_that_the_window_closes: impl Fn() + 'static,
     ) -> (Self, Receiver<Result<(), Error>>) {
         let (tell_whether_it_can_be_drawn, told) = mpsc::sync_channel(1);
         let picture = Self {
@@ -41,6 +43,7 @@ impl Picture {
             redraws: Arc::default(),
             tell_whether_it_can_be_drawn,
             drawn,
+            tell_that_the_window_closes: Box::new(tell_that_the_window_closes),
             drawing: None,
         };
         (picture, told)
@@ -151,6 +154,7 @@ impl Picture {
     }
 
     fn tear_down(&mut self, current: &ContextSlintMadeCurrent<'_>) {
+        (self.tell_that_the_window_closes)();
         let Some(Drawing { libmpv, canvas, .. }) = self.drawing.take() else {
             return;
         };

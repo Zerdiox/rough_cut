@@ -3,8 +3,9 @@ use rc_platform::mpv::{self, Commands, Event, Events, Format, PropertyData};
 use rc_player::Library;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Marks};
-use rc_player::coordinator::{self, ViewUpdate};
+use rc_player::coordinator::{self, Arrived, ViewUpdate};
 use rc_player::counted::Counted;
+use rc_player::listener::Listening;
 use rc_player::player::{Looks, Player};
 use rc_player::timing::Timeline;
 use rc_player::volume::Volume;
@@ -86,7 +87,8 @@ struct Ended {
 }
 
 pub struct Windowless {
-    ask: Option<SyncSender<Command>>,
+    ask: Option<SyncSender<Arrived>>,
+    listening_until_the_coordinator_has_ended: Option<Listening>,
     shown: Receiver<ViewUpdate>,
     ended: Option<Receiver<Ended>>,
     playloop: PlayloopOfLibmpv,
@@ -116,7 +118,7 @@ impl Windowless {
     pub fn on_the_numbered_clip() -> Self {
         let source = Source::open(sample::numbered_frames_clip())
             .expect("the numbered clip could not be probed, which needs FFmpeg");
-        let (player, controls) = within("starting", || {
+        let (player, controls, unheard) = within("starting", || {
             Player::start_without_a_window(&Library::from_environment(), Volume::SILENT)
         })
         .unwrap_or_else(|unstarted| panic!("this test needs libmpv: {unstarted}"));
@@ -124,7 +126,10 @@ impl Windowless {
         let timeline = source.timeline();
         let marks = Marks::made_up_for(source.length());
         let end_of_the_draggable_clip = marks.clips()[CLIP_WITH_THE_DRAGGABLE_END].end;
-        let (ask, commands) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+        let (ask, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+        let listening = unheard
+            .tell(ask.clone())
+            .expect("the thread that listens to libmpv could not be started");
         let (show, shown) = mpsc::channel();
         let (tell_the_end, ended) = mpsc::sync_channel(1);
         let (tell_the_picture_can_be_drawn, picture_can_be_drawn) = mpsc::sync_channel(1);
@@ -137,7 +142,7 @@ impl Windowless {
                 timeline,
                 marks,
                 &picture_can_be_drawn,
-                &commands,
+                &arrivals,
                 |update| show.send(update),
             );
             let ended = Ended {
@@ -150,6 +155,7 @@ impl Windowless {
         });
         let mut windowless = Self {
             ask: Some(ask),
+            listening_until_the_coordinator_has_ended: Some(listening),
             shown,
             ended: Some(ended),
             playloop: PlayloopOfLibmpv::of(looks),
@@ -168,7 +174,7 @@ impl Windowless {
         self.ask
             .as_ref()
             .expect("the coordinator is asked nothing after it was told to end")
-            .try_send(command)
+            .try_send(Arrived::Asked(command))
             .unwrap_or_else(|unsent| panic!("the coordinator did not take a command: {unsent}"));
     }
 
@@ -231,7 +237,7 @@ impl Windowless {
     }
 
     pub fn end_and_tell_what_was_counted(mut self) -> Counted {
-        self.ask = None;
+        self.tell_the_coordinator_that_nothing_more_is_asked();
         let ended = self
             .ended
             .take()
@@ -383,14 +389,25 @@ impl Windowless {
     }
 }
 
+impl Windowless {
+    fn tell_the_coordinator_that_nothing_more_is_asked(&mut self) {
+        if let Some(ask) = self.ask.take()
+            && ask.send(Arrived::TheWindowCloses).is_err()
+        {
+            eprintln!("the coordinator had ended before it was told that nothing more is asked");
+        }
+    }
+}
+
 impl Drop for Windowless {
     fn drop(&mut self) {
-        self.ask = None;
+        self.tell_the_coordinator_that_nothing_more_is_asked();
         if let Some(ended) = self.ended.take()
             && ended.recv_timeout(LONGEST_WAIT_FOR_LIBMPV).is_err()
         {
             eprintln!("the coordinator did not end before libmpv was told to quit");
         }
+        drop(self.listening_until_the_coordinator_has_ended.take());
     }
 }
 

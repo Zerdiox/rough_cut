@@ -1,30 +1,32 @@
 use super::commands::{self, Observation, ToLibmpv, property};
 use super::coordinator::Libmpv;
-use super::news::{self, News, Trouble, Unread};
+use super::listener::Unheard;
+use super::news::{self, Unread};
 use super::options::{self, Refused, StartOption};
 use super::{Error, Library};
 use crate::volume::Volume;
-use rc_platform::mpv::{self, Commands, Events, NotStarted, RenderContext, Starting};
+#[cfg(feature = "test-support")]
+use rc_platform::mpv::Events;
+use rc_platform::mpv::{self, Commands, NotStarted, RenderContext, Starting};
 use rc_platform::opengl::{Canvas, ContextSlintMadeCurrent, Worked};
 #[cfg(feature = "test-support")]
 use rc_platform::screenshot::{self, Screenshot};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 pub struct Player {
     told_to_quit_when_dropped: Commands,
 }
 
+#[derive(Clone)]
 pub struct Controls {
     commands: Commands,
-    read_by_the_coordinator_alone: Mutex<Events>,
 }
 
 #[derive(Clone)]
 pub struct Renders(Commands);
 
 impl Player {
-    pub fn start(library: &Library, volume: Volume) -> Result<(Self, Controls), Error> {
+    pub fn start(library: &Library, volume: Volume) -> Result<(Self, Controls, Unheard), Error> {
         Self::start_with(library, &options::at_start(volume))
     }
 
@@ -32,11 +34,14 @@ impl Player {
     pub fn start_without_a_window(
         library: &Library,
         volume: Volume,
-    ) -> Result<(Self, Controls), Error> {
+    ) -> Result<(Self, Controls, Unheard), Error> {
         Self::start_with(library, &options::at_start_without_a_window(volume))
     }
 
-    fn start_with(library: &Library, options: &[StartOption]) -> Result<(Self, Controls), Error> {
+    fn start_with(
+        library: &Library,
+        options: &[StartOption],
+    ) -> Result<(Self, Controls, Unheard), Error> {
         library.load()?;
         let starting = Starting::new().map_err(Error::NotStarted)?;
         options::set_all(options, |name, value| starting.set_option(name, value)).map_err(
@@ -49,11 +54,8 @@ impl Player {
         let player = Self {
             told_to_quit_when_dropped: commands.clone(),
         };
-        let controls = Controls {
-            commands,
-            read_by_the_coordinator_alone: Mutex::new(events),
-        };
-        Ok((player, controls))
+        let unheard = Unheard::of(events, commands.clone());
+        Ok((player, Controls { commands }, unheard))
     }
 
     pub fn renders_for_the_window(&self) -> Renders {
@@ -122,14 +124,6 @@ fn is_seeking(commands: &Commands) -> Result<bool, Unread> {
 impl Libmpv for Controls {
     fn send(&self, instruction: &ToLibmpv) -> Result<(), mpv::Error> {
         sent(&self.commands, instruction)
-    }
-
-    fn news_within(&self, wait: Duration) -> Result<Option<News>, Trouble> {
-        let mut events = self
-            .read_by_the_coordinator_alone
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        news::told_by(events.wait(wait))
     }
 
     fn is_seeking(&self) -> Result<bool, Unread> {

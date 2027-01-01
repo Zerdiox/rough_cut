@@ -1,25 +1,26 @@
 use super::{
-    CloseTimings, Coordinated, Error, close_the_window, command_stream, first_failure,
-    put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, show_the_timeline,
-    show_until_closed,
+    COMMANDS_WAITING_AT_MOST, CloseTimings, Coordinated, Error, close_the_window, first_failure,
+    put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
+    show_the_timeline, show_until_closed,
 };
 use crate::arguments::Arguments;
 use crate::picture::Picture;
 use crate::source::Source;
 use crate::ui::MainWindow;
 use rc_platform::opengl;
-use rc_player::asked::Command;
 use rc_player::clips::Marks;
-use rc_player::coordinator::{self, ReadBack, ViewUpdate};
+use rc_player::coordinator::{self, Arrived, ReadBack, ViewUpdate};
 use rc_player::counted::Counted;
 use rc_player::ended::Stopped;
+use rc_player::outbox::Outbox;
 use rc_player::picture::{self, Drawn};
 use rc_player::player::{Controls, Player};
 use rc_player::{self as mpv, Library};
 use slint::{BackendSelector, ComponentHandle};
 use std::fmt;
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Instant;
 
@@ -40,7 +41,7 @@ fn summary_line(drawn: &Drawn, told_at_the_end: ToldAtTheEnd) -> String {
 }
 
 pub fn run(arguments: Arguments) -> Result<(), Error> {
-    let (player_told_to_quit_after_the_window_is_gone, controls) =
+    let (player_told_to_quit_after_the_window_is_gone, controls, unheard) =
         Player::start(&Library::from_environment(), arguments.volume)?;
     let player = &player_told_to_quit_after_the_window_is_gone;
     BackendSelector::new()
@@ -50,10 +51,18 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     let window = MainWindow::new()?;
     window.set_rests_exactly_where_the_strip_is_let_go(true);
     let drawn = Rc::new(Drawn::default());
-    let (picture, picture_can_be_drawn) =
-        Picture::in_the_viewer_of(&window, player.renders_for_the_window(), Rc::clone(&drawn));
+    let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+    let told_before_the_picture_is_torn_down = queue.clone();
+    let (picture, picture_can_be_drawn) = Picture::in_the_viewer_of(
+        &window,
+        player.renders_for_the_window(),
+        Rc::clone(&drawn),
+        move || drop(told_before_the_picture_is_torn_down.send(Arrived::TheWindowCloses)),
+    );
     opengl::draw_with_the_window(window.window(), picture)?;
-    let commands = command_stream(&window);
+    send_what_the_window_asks(&window, queue.clone());
+    let listening_until_the_coordinator_has_ended =
+        unheard.tell(queue).map_err(Error::ListenerNotStarted)?;
     let presenter = window.as_weak();
     let coordinator = thread::Builder::new()
         .name("coordinator".into())
@@ -62,7 +71,7 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
                 arguments,
                 &controls,
                 &picture_can_be_drawn,
-                &commands,
+                &arrivals,
                 &presenter,
             );
             (coordinated, Instant::now())
@@ -77,6 +86,7 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
         coordinator_finished_at,
         join_returned_at: Instant::now(),
     };
+    drop(listening_until_the_coordinator_has_ended);
     drop(player_told_to_quit_after_the_window_is_gone);
     eprintln!("{close_timings}");
     eprintln!("{}", summary_line(&drawn, told_at_the_end));
@@ -93,14 +103,14 @@ fn coordinate(
     arguments: Arguments,
     controls: &Controls,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
-    commands: &Receiver<Command>,
+    arrivals: &Receiver<Arrived>,
     presenter: &slint::Weak<MainWindow>,
 ) -> (Coordinated, ToldAtTheEnd) {
     let (coordinated, told_at_the_end) = play(
         arguments,
         controls,
         picture_can_be_drawn,
-        commands,
+        arrivals,
         presenter,
     );
     if coordinated.played.is_err()
@@ -118,7 +128,7 @@ fn play(
     arguments: Arguments,
     controls: &Controls,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
-    commands: &Receiver<Command>,
+    arrivals: &Receiver<Arrived>,
     presenter: &slint::Weak<MainWindow>,
 ) -> (Coordinated, ToldAtTheEnd) {
     let source = match Source::open(arguments.recording) {
@@ -139,14 +149,15 @@ fn play(
             ToldAtTheEnd::default(),
         );
     }
+    let waiting_for_the_window = Arc::new(Outbox::default());
     let ran = coordinator::run(
         controls,
         source.recording(),
         source.timeline(),
         Marks::default(),
         picture_can_be_drawn,
-        commands,
-        |update| show(presenter, update),
+        arrivals,
+        |update| show(presenter, &waiting_for_the_window, update),
     );
     let coordinated = Coordinated {
         played: ran.ended.map_err(Error::from),
@@ -168,26 +179,31 @@ impl From<Stopped<mpv::Error, slint::EventLoopError>> for Error {
     }
 }
 
-fn show(window: &slint::Weak<MainWindow>, update: ViewUpdate) -> Result<(), slint::EventLoopError> {
+fn show(
+    window: &slint::Weak<MainWindow>,
+    waiting_for_the_window: &Arc<Outbox>,
+    update: ViewUpdate,
+) -> Result<(), slint::EventLoopError> {
+    waiting_for_the_window.put(update, || {
+        let waiting_for_the_window = Arc::clone(waiting_for_the_window);
+        window.upgrade_in_event_loop(move |window| {
+            for update in waiting_for_the_window.take_all() {
+                put_in(&window, update);
+            }
+        })
+    })
+}
+
+fn put_in(window: &MainWindow, update: ViewUpdate) {
     match update {
-        ViewUpdate::Transport { playing } => {
-            window.upgrade_in_event_loop(move |window| window.set_playing(playing))
-        }
+        ViewUpdate::Transport { playing } => window.set_playing(playing),
         ViewUpdate::Position {
             time,
             a_newer_one_is_wanted,
-        } => window.upgrade_in_event_loop(move |window| {
-            put_the_position_in(&window, time, a_newer_one_is_wanted);
-        }),
-        ViewUpdate::SeekTaken => {
-            window.upgrade_in_event_loop(|window| window.invoke_the_seek_was_answered())
-        }
-        ViewUpdate::Marks { markers, clips } => {
-            window.upgrade_in_event_loop(move |window| put_the_marks_in(&window, &markers, &clips))
-        }
-        ViewUpdate::ClipDragged { clip, now } => {
-            window.upgrade_in_event_loop(move |window| put_the_dragged_clip_in(&window, clip, now))
-        }
+        } => put_the_position_in(window, time, a_newer_one_is_wanted),
+        ViewUpdate::SeekTaken => window.invoke_the_seek_was_answered(),
+        ViewUpdate::Marks { markers, clips } => put_the_marks_in(window, &markers, &clips),
+        ViewUpdate::ClipDragged { clip, now } => put_the_dragged_clip_in(window, clip, now),
     }
 }
 

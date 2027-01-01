@@ -6,13 +6,15 @@ use crate::ui::{MainWindow, TimelineClip, TimelineMarker};
 use rc_player as mpv;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Clip, Colour, Marker};
+use rc_player::coordinator::Arrived;
 use rc_player::ended::Closing;
 use rc_player::timing::timecode;
 use rc_tools::probe;
 use slint::{Color, ComponentHandle, Model, ModelRc, SetRenderingNotifierError, VecModel};
 use std::fmt;
 use std::io;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::rc::Rc;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 const COMMANDS_WAITING_AT_MOST: usize = 64;
@@ -29,6 +31,8 @@ pub enum Error {
     Probe(#[from] probe::Error),
     #[error("the coordinator could not reach the window: {0}")]
     WindowUnreachable(#[from] slint::EventLoopError),
+    #[error("the thread that listens to libmpv could not be started: {0}")]
+    ListenerNotStarted(io::Error),
     #[error("the coordinator thread panicked")]
     CoordinatorPanicked,
     #[error("the window could not be hidden: {0}")]
@@ -164,26 +168,36 @@ fn pixels_of(viewer_width: i32) -> u32 {
     viewer_width.max(0).unsigned_abs()
 }
 
-fn command_stream(window: &MainWindow) -> Receiver<Command> {
-    let (commands, received) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+struct AskedByTheWindow {
+    queue: SyncSender<Arrived>,
+}
+
+impl Drop for AskedByTheWindow {
+    fn drop(&mut self) {
+        drop(self.queue.send(Arrived::TheWindowCloses));
+    }
+}
+
+fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>) {
+    let commands = Rc::new(AskedByTheWindow { queue });
     let sending = |command_at: fn(u32) -> Command| {
-        let commands = commands.clone();
-        move |viewer_width| send_or_quit(&commands, command_at(pixels_of(viewer_width)))
+        let commands = Rc::clone(&commands);
+        move |viewer_width| send_or_quit(&commands.queue, command_at(pixels_of(viewer_width)))
     };
     window.on_play(sending(|viewer_width| Command::Play { viewer_width }));
     window.on_step_back(sending(|viewer_width| Command::StepBack { viewer_width }));
     window.on_step_forward(sending(|viewer_width| Command::StepForward {
         viewer_width,
     }));
-    let pause = commands.clone();
-    window.on_pause(move || send_or_quit(&pause, Command::Pause));
-    let drags = commands.clone();
+    let pause = Rc::clone(&commands);
+    window.on_pause(move || send_or_quit(&pause.queue, Command::Pause));
+    let drags = Rc::clone(&commands);
     window.on_drag_clip_end(move |clip, to| {
         let drag = Command::DragClipEnd {
             clip: usize::try_from(clip).unwrap_or(usize::MAX),
             to: time_of(to),
         };
-        queued_or_quit(&drags, drag).is_ok()
+        queued_or_quit(&drags.queue, drag).is_ok()
     });
     window.on_seek(move |to, viewer_width, while_dragging| {
         let seek = Command::Seek {
@@ -191,9 +205,8 @@ fn command_stream(window: &MainWindow) -> Receiver<Command> {
             viewer_width: pixels_of(viewer_width),
             sought: sought(while_dragging),
         };
-        queued_or_quit(&commands, seek).is_ok()
+        queued_or_quit(&commands.queue, seek).is_ok()
     });
-    received
 }
 
 fn sought(while_dragging: bool) -> Sought {
@@ -204,7 +217,7 @@ fn sought(while_dragging: bool) -> Sought {
     }
 }
 
-fn send_or_quit(commands: &SyncSender<Command>, command: Command) {
+fn send_or_quit(commands: &SyncSender<Arrived>, command: Command) {
     if let Err(NoRoom(unsent)) = queued_or_quit(commands, command) {
         eprintln!("the coordinator is too busy to take {unsent:?}");
     }
@@ -212,10 +225,10 @@ fn send_or_quit(commands: &SyncSender<Command>, command: Command) {
 
 struct NoRoom(Command);
 
-fn queued_or_quit(commands: &SyncSender<Command>, command: Command) -> Result<(), NoRoom> {
-    match commands.try_send(command) {
+fn queued_or_quit(commands: &SyncSender<Arrived>, command: Command) -> Result<(), NoRoom> {
+    match commands.try_send(Arrived::Asked(command)) {
         Ok(()) => Ok(()),
-        Err(TrySendError::Full(unsent)) => Err(NoRoom(unsent)),
+        Err(TrySendError::Full(_unsent)) => Err(NoRoom(command)),
         Err(TrySendError::Disconnected(_)) => {
             close_the_window();
             Ok(())
@@ -277,18 +290,20 @@ fn colour_of(colour: Colour) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMANDS_WAITING_AT_MOST, CloseTimings, Error, colour_of, command_stream, first_failure,
-        put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, show_until_closed,
+        COMMANDS_WAITING_AT_MOST, CloseTimings, Error, colour_of, first_failure,
+        put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
+        show_until_closed,
     };
     use crate::ui::{MainWindow, Palette, TimelineClip};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use rc_player::asked::{Command, Sought};
     use rc_player::clips::{Clip, Colour, Marker};
+    use rc_player::coordinator::Arrived;
     use rc_player::ended::Closing;
     use slint::platform::{PointerEventButton, WindowEvent};
     use slint::{ComponentHandle, Image, LogicalPosition, Model, PlatformError, SharedPixelBuffer};
     use std::collections::HashSet;
-    use std::sync::mpsc::{Receiver, TryRecvError};
+    use std::sync::mpsc::{self, Receiver, TryRecvError};
     use std::time::{Duration, Instant};
 
     const ZOOMED_IN: f32 = 20.0;
@@ -299,6 +314,31 @@ mod tests {
 
     thread_local! {
         static WINDOWS_WITHOUT_A_SCREEN: () = i_slint_backend_testing::init_no_event_loop();
+    }
+
+    struct Asked(Receiver<Arrived>);
+
+    impl Asked {
+        fn try_iter(&self) -> impl Iterator<Item = Command> + '_ {
+            self.0.try_iter().filter_map(|arrived| match arrived {
+                Arrived::Asked(command) => Some(command),
+                _ => None,
+            })
+        }
+
+        fn try_recv(&self) -> Result<Command, TryRecvError> {
+            loop {
+                if let Arrived::Asked(command) = self.0.try_recv()? {
+                    return Ok(command);
+                }
+            }
+        }
+    }
+
+    fn command_stream(window: &MainWindow) -> Asked {
+        let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+        send_what_the_window_asks(window, queue);
+        Asked(arrivals)
     }
 
     fn window_without_a_screen() -> MainWindow {
@@ -312,15 +352,14 @@ mod tests {
         found
     }
 
-    fn a_minute_long_window_and_its_commands() -> (MainWindow, Receiver<Command>) {
+    fn a_minute_long_window_and_its_commands() -> (MainWindow, Asked) {
         let window = window_without_a_screen();
         let commands = command_stream(&window);
         window.set_length(60_000);
         (window, commands)
     }
 
-    fn a_minute_long_window_that_rests_exactly_and_its_commands() -> (MainWindow, Receiver<Command>)
-    {
+    fn a_minute_long_window_that_rests_exactly_and_its_commands() -> (MainWindow, Asked) {
         let (window, commands) = a_minute_long_window_and_its_commands();
         window.set_rests_exactly_where_the_strip_is_let_go(true);
         (window, commands)
@@ -338,7 +377,7 @@ mod tests {
         }
     }
 
-    fn a_minute_long_window_with_two_clips_and_its_commands() -> (MainWindow, Receiver<Command>) {
+    fn a_minute_long_window_with_two_clips_and_its_commands() -> (MainWindow, Asked) {
         let (window, commands) = a_minute_long_window_and_its_commands();
         let markers = [
             Marker {
@@ -399,7 +438,7 @@ mod tests {
         );
     }
 
-    fn clip_ends_asked_for(commands: &Receiver<Command>) -> Vec<(usize, Duration)> {
+    fn clip_ends_asked_for(commands: &Asked) -> Vec<(usize, Duration)> {
         commands
             .try_iter()
             .map(|command| match command {
@@ -435,7 +474,7 @@ mod tests {
         Duration::from_secs_f32(SECONDS_IN_THE_WINDOW * pixels_from_the_start / width)
     }
 
-    fn times_sought(commands: &Receiver<Command>) -> Vec<Duration> {
+    fn times_sought(commands: &Asked) -> Vec<Duration> {
         commands
             .try_iter()
             .map(|command| match command {
@@ -445,7 +484,7 @@ mod tests {
             .collect()
     }
 
-    fn seeks_sent(commands: &Receiver<Command>) -> Vec<(Duration, Sought)> {
+    fn seeks_sent(commands: &Asked) -> Vec<(Duration, Sought)> {
         commands
             .try_iter()
             .map(|command| match command {
@@ -544,7 +583,7 @@ mod tests {
         }
     }
 
-    fn seeks_sent_within_200_milliseconds(commands: &Receiver<Command>) -> Vec<Duration> {
+    fn seeks_sent_within_200_milliseconds(commands: &Asked) -> Vec<Duration> {
         (0..10)
             .flat_map(|_| {
                 mock_elapsed_time(Duration::from_millis(20));
@@ -1036,6 +1075,28 @@ mod tests {
         the_pointer_leaves_the_window(&window);
 
         assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
+    }
+
+    #[test]
+    fn a_window_that_is_gone_tells_that_it_closes() {
+        let window = window_without_a_screen();
+        let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+        send_what_the_window_asks(&window, queue);
+        the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
+
+        drop(window);
+
+        let arrived: Vec<Arrived> = arrivals.try_iter().collect();
+        assert!(
+            matches!(
+                arrived.as_slice(),
+                [
+                    Arrived::Asked(Command::Play { .. }),
+                    Arrived::TheWindowCloses
+                ]
+            ),
+            "{arrived:?}"
+        );
     }
 
     #[test]

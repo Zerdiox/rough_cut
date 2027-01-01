@@ -11,6 +11,7 @@ pub const PINNED_VERSION: &str = "mpv v0.42.0-269-gafd386480";
 const VERSION_PROPERTY: &str = "mpv-version";
 const TOLD_WITHOUT_A_NUMBER_OF_OUR_OWN: u64 = 0;
 const FRAMEBUFFER_FORMAT_LEFT_TO_LIBMPV: c_int = 0;
+const WITHOUT_AN_END: f64 = -1.0;
 
 pub mod code {
     use libmpv2_sys as sys;
@@ -81,12 +82,12 @@ pub enum PropertyData {
     OfAnotherKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndOfFile {
     ReachedItsEnd,
     Stopped,
     Quit,
-    Failed,
+    Failed(Error),
     Redirected,
     ForAnotherReason,
 }
@@ -283,6 +284,10 @@ impl Commands {
         })
     }
 
+    pub fn end_the_wait_for_events(&self) {
+        unsafe { sys::mpv_wakeup(self.handle()) }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn another_client(&self) -> Result<(Commands, Events), Error> {
         let handle = unsafe { sys::mpv_create_client(self.handle(), ptr::null()) };
@@ -306,8 +311,15 @@ pub struct Events {
 
 impl Events {
     pub fn wait(&mut self, at_most: Duration) -> Option<Result<Event, Error>> {
-        let event =
-            unsafe { sys::mpv_wait_event(self.core.handle.as_ptr(), at_most.as_secs_f64()) };
+        self.wait_for_seconds(at_most.as_secs_f64())
+    }
+
+    pub fn wait_until_one_comes_or_the_wait_is_ended(&mut self) -> Option<Result<Event, Error>> {
+        self.wait_for_seconds(WITHOUT_AN_END)
+    }
+
+    fn wait_for_seconds(&mut self, at_most: f64) -> Option<Result<Event, Error>> {
+        let event = unsafe { sys::mpv_wait_event(self.core.handle.as_ptr(), at_most) };
         let event = unsafe { event.as_ref() }?;
         read(event)
     }
@@ -329,7 +341,7 @@ fn read(event: &sys::mpv_event) -> Option<Result<Event, Error>> {
         sys::mpv_event_id_MPV_EVENT_QUEUE_OVERFLOW => Ok(Event::QueueOverflow),
         sys::mpv_event_id_MPV_EVENT_END_FILE => {
             let end = unsafe { event.data.cast::<sys::mpv_event_end_file>().as_ref() };
-            end.map_or(Ok(Event::Other), end_of_file)
+            Ok(end.map_or(Event::Other, end_of_file))
         }
         sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
             let property = unsafe { event.data.cast::<sys::mpv_event_property>().as_ref() };
@@ -339,18 +351,20 @@ fn read(event: &sys::mpv_event) -> Option<Result<Event, Error>> {
     })
 }
 
-fn end_of_file(end: &sys::mpv_event_end_file) -> Result<Event, Error> {
+fn end_of_file(end: &sys::mpv_event_end_file) -> Event {
     if end.error < 0 {
-        return Err(Error::Code(end.error));
+        return Event::EndFile(EndOfFile::Failed(Error::Code(end.error)));
     }
-    Ok(Event::EndFile(match end.reason {
+    Event::EndFile(match end.reason {
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF => EndOfFile::ReachedItsEnd,
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP => EndOfFile::Stopped,
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_QUIT => EndOfFile::Quit,
-        sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => EndOfFile::Failed,
+        sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => {
+            EndOfFile::Failed(Error::Code(code::GENERIC))
+        }
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT => EndOfFile::Redirected,
         _ => EndOfFile::ForAnotherReason,
-    }))
+    })
 }
 
 fn property_change(property: &sys::mpv_event_property) -> Result<Event, Error> {

@@ -6,8 +6,10 @@ pub mod commands;
 pub mod coordinator;
 pub mod counted;
 pub mod ended;
+pub mod listener;
 pub mod news;
 pub mod options;
+pub mod outbox;
 pub mod picture;
 pub mod player;
 pub mod redraw;
@@ -82,6 +84,8 @@ pub enum Error {
     RecordingRefused { recording: PathBuf, why: mpv::Error },
     #[error("libmpv shut down without being asked to")]
     ShutDown,
+    #[error("libmpv reported a failure: {}", meaning(.0))]
+    Reported(mpv::Error),
     #[error(transparent)]
     Picture(#[from] picture::Error),
 }

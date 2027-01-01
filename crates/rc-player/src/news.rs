@@ -1,5 +1,5 @@
 use super::commands::property;
-use rc_platform::mpv::{self, Event, PropertyData};
+use rc_platform::mpv::{self, EndOfFile, Event, PropertyData};
 use std::time::Duration;
 
 const YES: &str = "yes";
@@ -19,6 +19,7 @@ pub enum News {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
     ShutDown,
+    TheFileFailed(mpv::Error),
     Reported(mpv::Error),
 }
 
@@ -37,6 +38,7 @@ pub fn told_by(event: Option<Result<Event, mpv::Error>>) -> Result<Option<News>,
         None => Ok(None),
         Some(Ok(Event::Shutdown)) => Err(Trouble::ShutDown),
         Some(Err(reported)) => Err(Trouble::Reported(reported)),
+        Some(Ok(Event::EndFile(EndOfFile::Failed(why)))) => Err(Trouble::TheFileFailed(why)),
         Some(Ok(Event::PlaybackRestart)) => Ok(Some(News::PlaybackRestarted)),
         Some(Ok(Event::PropertyChange { name, change })) => Ok(Some(changed(&name, &change))),
         Some(Ok(_)) => Ok(Some(News::Other)),
@@ -301,6 +303,22 @@ mod tests {
         assert_eq!(
             Unread::NoTime(-2.5).to_string(),
             "libmpv answered -2.5 seconds, which is no time in a recording"
+        );
+    }
+
+    #[test]
+    fn a_file_that_ended_in_failure_is_told_apart_from_other_failures_libmpv_reports() {
+        let unknown_format = mpv::Error::Code(code::UNKNOWN_FORMAT);
+
+        assert_eq!(
+            told_by(Some(Ok(Event::EndFile(EndOfFile::Failed(
+                unknown_format.clone()
+            ))))),
+            Err(Trouble::TheFileFailed(unknown_format.clone()))
+        );
+        assert_eq!(
+            told_by(Some(Err(unknown_format.clone()))),
+            Err(Trouble::Reported(unknown_format))
         );
     }
 }
