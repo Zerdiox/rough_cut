@@ -2,15 +2,18 @@ schema: spec-driven
 
 context: |
   RoughCut: a Windows-first desktop tool that lets Azzey, a non-technical user, make a rough cut of
-  video recordings from the moments he marked, one file per clip. Python 3.14 + PySide6 with
-  QFluentWidgets (Fluent design, light and dark), FFmpeg for all media work, shipped via .bat
-  launchers. Ease of use beats feature count.
-  `python -m unittest discover -s tests` is the gate before any commit.
+  video recordings from the moments he marked, one file per clip. The app is a Rust workspace: a
+  Slint window, libmpv for watching a recording, FFmpeg's command-line tools for everything else,
+  shipped as one exe with its tools inside. A Python 3.14 + PySide6 prototype of the interface (the
+  gallery) stays the reference for the look and the clip rules until the app has taken them over.
+  Ease of use beats feature count.
+  `cargo xtask gate` is the gate before any commit. While the Python prototype exists,
+  `python -m unittest discover -s tests` is a second gate for changes that touch it.
 
   How OpenSpec is used here:
   - A change's artifacts are the plan; don't also run superpowers brainstorming or writing-plans.
     TDD and verification-before-completion still govern apply.
-  - Subagents are welcome for read-only work in any command: codebase and FFmpeg/PySide6/QFluentWidgets
+  - Subagents are welcome for read-only work in any command: codebase and FFmpeg/libmpv/Slint
     research during explore, propose and apply (fan out independent lookups), and during apply a
     review of the finished diff against the change's specs and design. Writing artifacts and
     implementation stay in the main session, one task at a time, since tasks share files and the
@@ -47,7 +50,8 @@ rules:
     - Say why, not history. Nothing in design.md may be cited from code later.
   tasks:
     - Tests first where behaviour changes (TDD); the last implementation task is
-      `python -m unittest discover -s tests` green.
+      `cargo xtask gate` green, and `python -m unittest discover -s tests` green when the
+      change touches the Python prototype.
     - Manual checks in the app's window are tasks too, written as a concrete checklist.
     - After them, a final "Follow-up harvest" group with one task — "List each out-of-scope issue
       discovered during implementation as a follow-up candidate in the completion summary; record

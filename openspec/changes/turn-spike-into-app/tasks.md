@@ -29,10 +29,10 @@
 
 ## 5. Documentation, project settings and CI
 
-- [ ] 5.1 Rewrite the README's description and add the Rust app's use and developer commands; add a project `CLAUDE.md` with the layout, the commands, the rules the dependency check enforces and where RoughCut keeps its files; update the project context and gate in `openspec/config.yaml`; verify every command the three files name runs as written
+- [x] 5.1 Rewrite the README's description and add the Rust app's use and developer commands; add a project `CLAUDE.md` with the layout, the commands, the rules the dependency check enforces and where RoughCut keeps its files; update the project context and gate in `openspec/config.yaml`; verify every command the three files name runs as written
 - [ ] 5.2 Add a GitHub Actions workflow that fetches the tools and runs the gate on a Windows runner for every push; Kenny pushes; verify the run is green, or note which tests the runner cannot run and that the workflow names them
-- [ ] 5.3 Run `cargo xtask gate` and verify it is green
-- [ ] 5.4 Run `python -m unittest discover -s tests` and verify it is green
+- [x] 5.3 Run `cargo xtask gate` and verify it is green
+- [x] 5.4 Run `python -m unittest discover -s tests` and verify it is green
 
 ## 6. Manual check with the dist exe
 

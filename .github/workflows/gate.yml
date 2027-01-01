@@ -1,0 +1,38 @@
+name: gate
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: cargo xtask gate
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Install cargo-deny and cargo-machete
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-machete
+
+      - name: Keep the downloaded tools between runs
+        uses: actions/cache@v4
+        with:
+          path: target/tools-download
+          key: tools-${{ hashFiles('xtask/src/fetch_tools.rs') }}
+
+      - name: Keep compiled dependencies between runs
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch the pinned FFmpeg and libmpv
+        run: cargo xtask fetch-tools
+
+      - name: Run the gate
+        run: cargo xtask gate
