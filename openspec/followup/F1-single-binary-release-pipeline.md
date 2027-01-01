@@ -19,6 +19,11 @@ Azzey should not need to install Python or manage dependencies to run
 RoughCut. Without an automated pipeline, releases are manual and error-prone.
 
 ## Notes
+- 2027-01-01: the plan below was written for PyApp and no longer fits. The app is a Rust exe
+  now, and `cargo xtask dist` builds it with its tools inside and checks what it imports. What is
+  left of this follow-up is a workflow that runs `dist` from a tag and attaches `roughcut.exe` and
+  `NOTICES.txt` to a GitHub release; code signing stays open. The notes below are kept for what
+  they say about the release itself.
 - Blocked until there is an app to ship: today only the gallery runs and there
   is no app entry point. Promote once the editor runs on its own.
 - Windows only: RoughCut is Windows-first with one user. Linux and macOS are

@@ -51,7 +51,7 @@
 
 ## 7. Follow-up harvest
 
-- [ ] 7.1 List each out-of-scope issue discovered during implementation as a follow-up candidate in the completion summary; record them (see openspec/followup/README.md) on Kenny's go.
+- [x] 7.1 List each out-of-scope issue discovered during implementation as a follow-up candidate in the completion summary; record them (see openspec/followup/README.md) on Kenny's go.
 
 ## Workflow follow-up
 
