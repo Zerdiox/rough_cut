@@ -12,26 +12,24 @@ context: |
 
   How OpenSpec is used here:
   - A change's artifacts are the plan; don't also run superpowers brainstorming or writing-plans.
-    TDD and verification-before-completion still govern apply.
+    TDD and verification-before-completion still govern apply, which ends with the gate green.
   - Subagents are welcome for read-only work in any command: codebase and FFmpeg/libmpv/Slint
-    research during explore, propose and apply (fan out independent lookups), and during apply a
-    review of the finished diff against the change's specs and design. Writing artifacts and
+    research during explore, propose and apply (fan out independent lookups). Writing artifacts and
     implementation stay in the main session, one task at a time, since tasks share files and the
     build.
-  - Every write needs Kenny's explicit go: before propose, before apply, before archive.
+  - Every write needs Kenny's explicit go. The lifecycle actions below ask for it before propose,
+    apply and archive.
   - openspec/changes/ is transient scratch: code, config and docs never cite it. openspec/specs/ is
     durable intended behaviour.
-  - Nothing here commits; Kenny does every git write.
-  - Read FFmpeg's actual docs (https://ffmpeg.org/ffmpeg.html) before relying on a flag or filter,
-    especially stream-copy cutting (keyframe accuracy) and how markers/chapters are read from
-    source files.
+  - Kenny decides every git write (openspec/CLAUDE.md).
+  - Read the actual docs or source of FFmpeg (https://ffmpeg.org/ffmpeg.html), libmpv and Slint, at
+    the pinned versions, before relying on a flag, filter, property or API, especially stream-copy
+    cutting (keyframe accuracy) and how markers/chapters are read from source files.
 
   Follow-ups: out-of-scope issues (bugs, tech debt, test gaps, ideas) are tracked as individual
   files in openspec/followup/, which is working notes like openspec/changes/: code, config
   and docs never cite it. Read openspec/followup/README.md before creating, updating or
-  resolving one, and follow its rules. Before proposing a change, check for open follow-ups with a
-  matching capability. A follow-up is a write like any other: list candidates in the summary and
-  record them only on Kenny's go (usually via /followup add).
+  resolving one, and follow its rules (they include waiting for Kenny's go).
 
 rules:
   specs:
@@ -46,13 +44,102 @@ rules:
       candidates for Kenny to approve as follow-ups rather than creating them.
     - List any follow-up IDs this change resolves under "Resolves", and resolve them as described
       in openspec/followup/README.md.
+    - Write for Azzey, in Azzey's words. "Why" says what gets in the way when making a rough cut,
+      with the numbers that show it where the change has them, never invented ones; "What Changes"
+      says what Azzey will see and do in the app's window, not how it is built. Each follow-up
+      under "Resolves" gets its ID and one line saying what it was.
   design:
     - Say why, not history. Nothing in design.md may be cited from code later.
+    - Say which crate each part lives in and why the dependency rules (CLAUDE.md) put it there.
+      Point to existing code to reuse rather than duplicate.
   tasks:
-    - Tests first where behaviour changes (TDD); the last implementation task is
-      `cargo xtask gate` green, and `python -m unittest discover -s tests` green when the
-      change touches the Python prototype.
-    - Manual checks in the app's window are tasks too, written as a concrete checklist.
-    - After them, a final "Follow-up harvest" group with one task — "List each out-of-scope issue
-      discovered during implementation as a follow-up candidate in the completion summary; record
-      them (see openspec/followup/README.md) on Kenny's go."
+    - Open with a line saying which groups may run in parallel and which run one after the other,
+      naming the file they share, or saying they share none.
+    - Each task names the files it touches and points to the design.md section it follows, as
+      (design, "<heading>"); a task with no design section says so.
+    - TDD — for every behaviour change, the task list has a failing test as its own task before the
+      implementation task. Run it and see it fail (red) before writing any code; the implementation
+      task then makes it pass (green). No implementation task without a red test before it.
+    - Checks in the app's window are tasks too, written as a concrete checklist in a "Checks in
+      the app's window" group. A check that Slint's testing backend or libmpv without a video
+      output can cover is a test instead. A check that stays manual says why in one line, starting
+      "Manual:", and no session opens the app's window for it without Kenny's go.
+    - After them, a final "Follow-up harvest" group with two tasks — "Fix each quick fix the
+      earlier groups added to this group" and "List each other out-of-scope issue discovered
+      during implementation as a follow-up candidate in the completion summary; record them (see
+      openspec/followup/README.md) on Kenny's go."
+
+lifecycle:
+  actions:
+    kennys-go:
+      title: Kenny's go
+      description: Stop for Kenny's explicit go before this workflow writes anything.
+      instructions: |
+        A request to propose, build or archive is not by itself a go. Carry on only if Kenny
+        approved this step on this change after seeing what it will touch, or his message says to
+        go ahead without asking. Otherwise say which change and step you are about to write, and
+        what it will touch, then stop and wait for his go. If he declines, end the workflow
+        without writing anything. A go to build a change's Follow-up harvest group is also the go
+        to archive that change on its branch, syncing its specs.
+    read-progress:
+      title: Read the progress note
+      description: Pick up where the last session on this change stopped.
+      instructions: |
+        If openspec/changes/<change>/progress.md exists, read it before anything else: start
+        the progress skill (/progress) and follow "Picking a note up".
+    close-progress:
+      title: Close the progress note
+      description: The change's progress note is closed before the archive moves it.
+      instructions: |
+        If openspec/changes/<change>/progress.md exists, start the progress skill
+        (/progress) and follow "Closing a note"; the note is committed with the archive, on
+        Kenny's yes (openspec/CLAUDE.md, "One group, one fresh session").
+    matching-follow-ups:
+      title: Matching follow-ups
+      description: Find open follow-ups that this change could resolve or should defer.
+      instructions: |
+        Read the frontmatter of the open follow-ups in openspec/followup/ (the top-level folder,
+        not resolved/) and list those whose capability matches this change. Carry each into the
+        proposal: under "Resolves" if the change fixes it, otherwise under "Out of Scope /
+        Deferred" by ID.
+    diff-review:
+      title: Review the diff against the plan
+      description: A read-only subagent reviews the finished diff against the change's specs and design.
+      instructions: |
+        Start a read-only subagent to review the diff this change produced against its delta specs
+        and design.md, and report requirements or scenarios the code misses or contradicts. Report
+        what it finds as findings; change nothing without Kenny's go.
+    gate:
+      title: Gate before archive
+      description: Archive only a change whose code passes the gate.
+      instructions: |
+        Run `cargo xtask gate`, and `python -m unittest discover -s tests` when the change touched
+        the Python prototype. If either fails, stop the archive, leave the change where it is and
+        report what failed.
+  triggers:
+    - on: change.create.before
+      action: kennys-go
+      mode: auto
+    - on: change.create.before
+      action: matching-follow-ups
+      mode: auto
+    - on: change.apply.before
+      action: read-progress
+      mode: auto
+    - on: change.apply.before
+      action: kennys-go
+      mode: auto
+    - on: change.apply.completed
+      action: diff-review
+      mode: suggest
+    - on: change.archive.before
+      action: gate
+      mode: auto
+    - on: change.archive.before
+      action: kennys-go
+      mode: auto
+    - on: change.archive.before
+      action: close-progress
+      mode: auto
+
+skillsScope: project

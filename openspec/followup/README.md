@@ -3,13 +3,20 @@
 Next ID: F14
 
 Out-of-scope issues noticed during planning, implementation or conversation,
-one issue per file. Open follow-ups live in this folder; resolved or dropped
-ones live in `resolved/`, which is gitignored — resolved follow-ups are kept
-locally, not in the repo.
+and new changes to explore later, one per file. Open follow-ups live in this
+folder; resolved or dropped ones live in `resolved/`. Both are tracked in git.
+
+A follow-up is recorded only on Kenny's go: list the candidate (title and one
+line why) and wait.
 
 Like the rest of this folder they are working notes: code, config, the README
-and skills never cite a follow-up file. If a reason needs to live near the code,
-write it in the comment.
+and skills never cite a follow-up file. Code has no comments: a reason that
+must live near the code goes into names, types or a test, otherwise into the
+commit message.
+
+A quick fix found while building a change (a few lines, no open question and no
+spec change) is not a follow-up: it goes to that change's "Follow-up harvest"
+group and is fixed there (`openspec/CLAUDE.md`).
 
 ## Creating a follow-up
 
@@ -20,20 +27,26 @@ write it in the comment.
 3. Create `F<N>-short-kebab-title.md` in this folder using the template
    below. The number is not zero-padded (F7, F42).
 4. Refer to follow-ups by ID (e.g. F42) in proposals, commits and chat.
+5. Commit the follow-up, on Kenny's yes, on the branch where it was found.
+   Parallel sessions share this README: read it again right before taking
+   an ID.
+6. Say what you recorded (ID, title, Next ID) in your reply or completion
+   summary.
 
 ## Resolving a follow-up
 
-- **Fixed by a change:** add `resolved: YYYY-MM-DD` and
-  `resolved_by: <change-name>` to the frontmatter and move the file to
-  `resolved/`. The change's proposal lists the ID under "Resolves".
-- **Dropped:** if a follow-up is not worth doing (e.g. after exploring it),
-  add `resolved: YYYY-MM-DD` and `resolved_by: wontfix`, add a one-line
-  reason under "Notes", and move the file to `resolved/`. This prevents the
-  same idea from being rediscovered and filed again.
+Add `resolved: YYYY-MM-DD` and `resolved_by` to the frontmatter, then `git mv`
+the file to `resolved/` so its history follows it. Never delete follow-up
+files; old IDs must stay resolvable.
 
-Move with plain `mv`, never `git mv`: `resolved/` is gitignored, and `git mv`
-would stage the file at its new path and keep it tracked. Never delete
-follow-up files; old IDs must stay resolvable.
+- **Fixed by a change:** `resolved_by: <change-name>`; the proposal lists the
+  ID under "Resolves".
+- **Fixed without a change** (no spec change: tooling, tests or rule files):
+  `resolved_by: <kebab-case name of the work>`, such as
+  `tooling-follow-ups`, never the branch. The commit message names the ID.
+- **Dropped** (not worth doing, e.g. after exploring it):
+  `resolved_by: wontfix` and a one-line reason under "Notes", so the idea is
+  not filed again.
 
 ## Starting work on a follow-up
 
@@ -64,7 +77,7 @@ the newer duplicate follow-up (file name and `id` field).
     size:            # S | M | L
     # added on resolution:
     # resolved: YYYY-MM-DD
-    # resolved_by: <change-name> | wontfix
+    # resolved_by: <change-name> | <kebab-case name of the work> | wontfix
     ---
 
     ## What

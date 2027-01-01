@@ -33,6 +33,8 @@ cargo xtask notices            target\bundle\NOTICES.txt
 cargo xtask dist               dist\roughcut.exe with the tools inside
 cargo xtask check-imports <exe>
 python -m unittest discover -s tests    the gallery's tests, a second gate while it exists
+pnpm install                   once after a fresh checkout: the pinned OpenSpec, pnpm's only job here
+pnpm exec openspec <command>   OpenSpec; how it is used is in openspec\CLAUDE.md
 ```
 
 The gate needs `cargo-deny` and `cargo-machete` installed. No test opens a window: the window is
@@ -55,6 +57,7 @@ tested with Slint's testing backend and the player with libmpv without a video o
 - `target\bundle\`: `tools.zst`, `manifest.json`, `NOTICES.txt`.
 - `target\test-samples\`: clips the tests generate with FFmpeg.
 - `dist\`: the release exe and its notices.
+- `tmp\`: scratch files and progress notes for work outside a change; git ignores it.
 - `%LOCALAPPDATA%\RoughCut\tools\<bundle id>\`: where a released exe unpacks its tools.
 
 ## Pins that belong together

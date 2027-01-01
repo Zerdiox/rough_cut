@@ -1,7 +1,3 @@
-# Resolved follow-ups — kept locally so old IDs stay readable, never committed
-/openspec/followup/resolved/*
-!/openspec/followup/resolved/.gitkeep
-
 # IDE and Python
 /.idea/
 .venv/
@@ -11,3 +7,6 @@ __pycache__/
 
 # OpenSpec's command-line tool, installed by pnpm
 node_modules
+
+# Scratch files and progress notes for work outside a change
+/tmp/
