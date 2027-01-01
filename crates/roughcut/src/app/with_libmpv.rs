@@ -1,24 +1,23 @@
 use super::{
-    CloseTimings, Coordinated, Error, Painting, Unshown, close_the_window, command_stream,
-    first_failure, put_the_dragged_clip_in, put_the_marks_in, put_the_position_in,
-    show_the_timeline, show_until_closed,
+    CloseTimings, Coordinated, Error, close_the_window, command_stream, first_failure,
+    put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, show_the_timeline,
+    show_until_closed,
 };
 use crate::arguments::Arguments;
-use crate::coordinator::{Command, Stopped};
 use crate::picture::Picture;
-use crate::playback::Source;
-use crate::schedule::Summary;
+use crate::source::Source;
 use crate::ui::MainWindow;
+use rc_player::asked::Command;
 use rc_player::clips::Marks;
 use rc_player::coordinator::{self, ReadBack, ViewUpdate};
 use rc_player::counted::Counted;
+use rc_player::ended::Stopped;
 use rc_player::picture::{self, Drawn};
 use rc_player::player::{Controls, Player};
 use rc_player::{self as mpv, Library};
-use slint::{BackendSelector, ComponentHandle, RenderingState, SetRenderingNotifierError};
+use slint::{BackendSelector, ComponentHandle, SetRenderingNotifierError};
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::Instant;
@@ -52,7 +51,7 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     let drawn = Rc::new(Drawn::default());
     let (picture, picture_can_be_drawn) =
         Picture::in_the_viewer_of(&window, player.renders_for_the_window(), Rc::clone(&drawn));
-    watch_the_painting_and_draw_the_picture(&window, Arc::default(), picture)?;
+    draw_the_picture_as_the_window_is_drawn(&window, picture)?;
     let commands = command_stream(&window);
     let presenter = window.as_weak();
     let controls = player.controls_for_the_coordinator();
@@ -79,7 +78,6 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
         join_returned_at: Instant::now(),
     };
     drop(player_told_to_quit_after_the_window_is_gone);
-    eprintln!("{}", coordinated.summary);
     eprintln!("{close_timings}");
     eprintln!("{}", summary_line(&drawn, told_at_the_end));
     for trouble in drawn.troubles() {
@@ -91,18 +89,14 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     })
 }
 
-fn watch_the_painting_and_draw_the_picture(
+fn draw_the_picture_as_the_window_is_drawn(
     window: &MainWindow,
-    painting: Arc<Painting>,
     mut picture: Picture,
 ) -> Result<(), SetRenderingNotifierError> {
     window
         .window()
         .set_rendering_notifier(move |state, graphics| {
             picture.rendering_reached(&state, graphics);
-            if matches!(state, RenderingState::AfterRendering) {
-                painting.the_window_was_painted();
-            }
         })
 }
 
@@ -138,7 +132,7 @@ fn play(
     commands: &Receiver<Command>,
     presenter: &slint::Weak<MainWindow>,
 ) -> (Coordinated, ToldAtTheEnd) {
-    let source = match Source::open(arguments) {
+    let source = match Source::open(arguments.recording) {
         Ok(source) => source,
         Err(unopened) => {
             return (
@@ -160,16 +154,14 @@ fn play(
         &controls,
         source.recording(),
         source.timeline(),
-        Marks::made_up_for(source.length()),
+        Marks::default(),
         picture_can_be_drawn,
         commands,
         |update| show(presenter, update),
     );
     let coordinated = Coordinated {
-        summary: Summary::default(),
         played: ran.ended.map_err(Error::from),
         closing: Some(ran.closing),
-        report: None,
     };
     let told_at_the_end = ToldAtTheEnd {
         read_back: ran.read_back,
@@ -178,43 +170,42 @@ fn play(
     (coordinated, told_at_the_end)
 }
 
-impl From<Stopped<mpv::Error, Unshown>> for Error {
-    fn from(stopped: Stopped<mpv::Error, Unshown>) -> Self {
+impl From<Stopped<mpv::Error, slint::EventLoopError>> for Error {
+    fn from(stopped: Stopped<mpv::Error, slint::EventLoopError>) -> Self {
         match stopped {
             Stopped::Playback(failure) => Self::Mpv(failure),
-            Stopped::Window(Unshown::Window(failure)) => Self::WindowUnreachable(failure),
-            Stopped::Window(Unshown::MeasurerBehind) => Self::MeasurerBehind,
+            Stopped::Window(failure) => Self::WindowUnreachable(failure),
         }
     }
 }
 
-fn show(window: &slint::Weak<MainWindow>, update: ViewUpdate) -> Result<(), Unshown> {
-    let shown =
-        match update {
-            ViewUpdate::Transport { playing } => {
-                window.upgrade_in_event_loop(move |window| window.set_playing(playing))
-            }
-            ViewUpdate::Position {
-                time,
-                a_newer_one_is_wanted,
-            } => window.upgrade_in_event_loop(move |window| {
-                put_the_position_in(&window, time, a_newer_one_is_wanted);
-            }),
-            ViewUpdate::SeekTaken => {
-                window.upgrade_in_event_loop(|window| window.invoke_the_seek_was_answered())
-            }
-            ViewUpdate::Marks { markers, clips } => window
-                .upgrade_in_event_loop(move |window| put_the_marks_in(&window, &markers, &clips)),
-            ViewUpdate::ClipDragged { clip, now } => window
-                .upgrade_in_event_loop(move |window| put_the_dragged_clip_in(&window, clip, now)),
-        };
-    shown.map_err(Unshown::Window)
+fn show(window: &slint::Weak<MainWindow>, update: ViewUpdate) -> Result<(), slint::EventLoopError> {
+    match update {
+        ViewUpdate::Transport { playing } => {
+            window.upgrade_in_event_loop(move |window| window.set_playing(playing))
+        }
+        ViewUpdate::Position {
+            time,
+            a_newer_one_is_wanted,
+        } => window.upgrade_in_event_loop(move |window| {
+            put_the_position_in(&window, time, a_newer_one_is_wanted);
+        }),
+        ViewUpdate::SeekTaken => {
+            window.upgrade_in_event_loop(|window| window.invoke_the_seek_was_answered())
+        }
+        ViewUpdate::Marks { markers, clips } => {
+            window.upgrade_in_event_loop(move |window| put_the_marks_in(&window, &markers, &clips))
+        }
+        ViewUpdate::ClipDragged { clip, now } => {
+            window.upgrade_in_event_loop(move |window| put_the_dragged_clip_in(&window, clip, now))
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ToldAtTheEnd, summary_line};
-    use crate::coordinator::Command;
+    use rc_player::asked::Command;
     use rc_player::commands::transport::Transport;
     use rc_player::coordinator::ReadBack;
     use rc_player::counted::Counted;

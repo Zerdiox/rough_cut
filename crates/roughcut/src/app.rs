@@ -1,144 +1,46 @@
 mod with_libmpv;
 
-use crate::arguments::{Arguments, Player};
-use crate::coordinator::{Closing, Command, Frame, Rendered, Sought, Stopped, ViewUpdate};
-use crate::measure::{self, Controls, Measured, Options, Patience, Plan, Report};
-use crate::playback::{self, Source};
-use crate::schedule::Summary;
+use crate::arguments::Arguments;
+use crate::source::Source;
 use crate::ui::{MainWindow, TimelineClip, TimelineMarker};
 use rc_player as mpv;
+use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Clip, Colour, Marker};
+use rc_player::ended::Closing;
 use rc_player::timing::timecode;
-use slint::{
-    Color, ComponentHandle, Image, Model, ModelRc, RenderingState, SetRenderingNotifierError,
-    VecModel,
-};
+use rc_tools::probe;
+use slint::{Color, ComponentHandle, Model, ModelRc, SetRenderingNotifierError, VecModel};
 use std::fmt;
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::thread;
 use std::time::{Duration, Instant};
 
 const COMMANDS_WAITING_AT_MOST: usize = 64;
-const RENDERED_FRAMES_WAITING_AT_MOST: usize = 256;
-const PATIENCE_OF_THE_MEASURER: Patience = Patience {
-    for_the_window_to_settle: Duration::from_secs(1),
-    for_a_frame: Duration::from_secs(30),
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the window could not be shown: {0}")]
     Window(#[from] slint::PlatformError),
-    #[error("the window cannot tell when it has painted a frame: {0}")]
+    #[error("the window cannot tell when it is drawn, which the picture needs: {0}")]
     PaintingUnseen(#[from] SetRenderingNotifierError),
     #[error("the coordinator thread could not be started: {0}")]
     CoordinatorNotStarted(#[from] io::Error),
     #[error(transparent)]
-    Playback(#[from] playback::Error),
+    Probe(#[from] probe::Error),
     #[error("the coordinator could not reach the window: {0}")]
     WindowUnreachable(#[from] slint::EventLoopError),
     #[error("the coordinator thread panicked")]
     CoordinatorPanicked,
     #[error("the window could not be hidden: {0}")]
     WindowNotHidden(slint::PlatformError),
-    #[error("the measurer is too far behind the frames rendered to go on")]
-    MeasurerBehind,
-    #[error("the measurer thread could not be started: {0}")]
-    MeasurerNotStarted(io::Error),
-    #[error("the measurer thread panicked")]
-    MeasurerPanicked,
-    #[error("the measuring failed: {0}")]
-    Measuring(#[from] measure::Error<slint::EventLoopError>),
     #[error("the window cannot be made to draw with OpenGL, which libmpv needs: {0}")]
     NoOpenGl(slint::PlatformError),
     #[error(transparent)]
     Mpv(#[from] mpv::Error),
 }
 
-impl From<Stopped<playback::Error, Unshown>> for Error {
-    fn from(stopped: Stopped<playback::Error, Unshown>) -> Self {
-        match stopped {
-            Stopped::Playback(failure) => Self::Playback(failure),
-            Stopped::Window(Unshown::Window(failure)) => Self::WindowUnreachable(failure),
-            Stopped::Window(Unshown::MeasurerBehind) => Self::MeasurerBehind,
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct Painting {
-    frames_in_the_window: AtomicU64,
-    frames_painted: AtomicU64,
-}
-
-impl Painting {
-    fn a_frame_was_put_in_the_window(&self) {
-        self.frames_in_the_window.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn the_window_was_painted(&self) {
-        let in_the_window = self.frames_in_the_window.load(Ordering::SeqCst);
-        self.frames_painted.store(in_the_window, Ordering::SeqCst);
-    }
-
-    fn frames_painted(&self) -> u64 {
-        self.frames_painted.load(Ordering::SeqCst)
-    }
-}
-
-fn watch_the_painting(
-    window: &MainWindow,
-    painting: Arc<Painting>,
-) -> Result<(), SetRenderingNotifierError> {
-    window
-        .window()
-        .set_rendering_notifier(move |state, _graphics| {
-            if matches!(state, RenderingState::AfterRendering) {
-                painting.the_window_was_painted();
-            }
-        })
-}
-
 pub fn run(arguments: Arguments) -> Result<(), Error> {
-    match arguments.player {
-        Player::Pipes => run_with_pipes(arguments),
-        Player::Mpv => with_libmpv::run(arguments),
-    }
-}
-
-fn run_with_pipes(arguments: Arguments) -> Result<(), Error> {
-    let window = MainWindow::new()?;
-    let painting = Arc::new(Painting::default());
-    watch_the_painting(&window, Arc::clone(&painting))?;
-    let commands = command_stream(&window);
-    let presenter = window.as_weak();
-    let coordinator = thread::Builder::new()
-        .name("coordinator".into())
-        .spawn(move || {
-            let coordinated = coordinate(arguments, &commands, &presenter, &painting);
-            (coordinated, Instant::now())
-        })?;
-    let shown = show_until_closed(window);
-    let (coordinated, coordinator_finished_at) =
-        coordinator.join().map_err(|_| Error::CoordinatorPanicked)?;
-    let close_timings = CloseTimings {
-        run_returned_at: shown.run_returned_at,
-        window_hidden_and_dropped_at: shown.hidden_and_dropped_at,
-        coordinator_closing: coordinated.closing,
-        coordinator_finished_at,
-        join_returned_at: Instant::now(),
-    };
-    eprintln!("{}", coordinated.summary);
-    eprintln!("{close_timings}");
-    if let Some(report) = &coordinated.report {
-        println!("{report}");
-    }
-    first_failure(shown.ran, coordinated.played, shown.hidden, |later| {
-        eprintln!("also failed: {later}");
-    })
+    with_libmpv::run(arguments)
 }
 
 struct Shown {
@@ -219,153 +121,22 @@ impl fmt::Display for CloseTimings {
 }
 
 struct Coordinated {
-    summary: Summary,
     played: Result<(), Error>,
     closing: Option<Closing>,
-    report: Option<Report>,
 }
 
 impl Coordinated {
     fn without_playing(failure: Error) -> Self {
         Self {
-            summary: Summary::default(),
             played: Err(failure),
             closing: None,
-            report: None,
         }
     }
-}
-
-fn coordinate(
-    arguments: Arguments,
-    commands: &Receiver<Command>,
-    presenter: &slint::Weak<MainWindow>,
-    painting: &Arc<Painting>,
-) -> Coordinated {
-    let coordinated = play(arguments, commands, presenter, painting);
-    if coordinated.played.is_err()
-        && let Err(unreachable) = slint::invoke_from_event_loop(close_the_window)
-    {
-        eprintln!("playback failed and the window could not be told to close: {unreachable}");
-    }
-    coordinated
 }
 
 fn close_the_window() {
     if let Err(unclosed) = slint::quit_event_loop() {
         eprintln!("the window could not be closed: {unclosed}");
-    }
-}
-
-fn play(
-    arguments: Arguments,
-    commands: &Receiver<Command>,
-    presenter: &slint::Weak<MainWindow>,
-    painting: &Arc<Painting>,
-) -> Coordinated {
-    let measuring = arguments.measuring;
-    let source = match Source::open(arguments) {
-        Ok(source) => source,
-        Err(unopened) => return Coordinated::without_playing(unopened.into()),
-    };
-    if !source.frame_rate_is_constant() {
-        eprintln!("the recording's frame rate is not constant, so frame times will be off");
-    }
-    if let Err(unreachable) = show_the_timeline(presenter, &source) {
-        return Coordinated::without_playing(unreachable.into());
-    }
-    let Some(options) = measuring else {
-        let ran = playback::run(
-            &source,
-            commands,
-            |update| show(presenter, painting, None, update),
-            || painting.frames_painted(),
-        );
-        return Coordinated {
-            summary: ran.summary,
-            played: ran.ended.map_err(Error::from),
-            closing: Some(ran.closing),
-            report: None,
-        };
-    };
-    play_measured(&source, options, commands, presenter, painting)
-}
-
-fn play_measured(
-    source: &Source,
-    options: Options,
-    commands: &Receiver<Command>,
-    presenter: &slint::Weak<MainWindow>,
-    painting: &Arc<Painting>,
-) -> Coordinated {
-    let plan = Plan::for_recording(source.length(), options);
-    let (reports, reported) = mpsc::sync_channel(RENDERED_FRAMES_WAITING_AT_MOST);
-    thread::scope(|scope| {
-        let plan = &plan;
-        let driving =
-            thread::Builder::new()
-                .name("measurer".into())
-                .spawn_scoped(scope, move || {
-                    let controls = WindowControls(presenter);
-                    measure::drive(plan, &controls, &reported, PATIENCE_OF_THE_MEASURER)
-                });
-        let driving = match driving {
-            Ok(driving) => driving,
-            Err(unstarted) => {
-                return Coordinated::without_playing(Error::MeasurerNotStarted(unstarted));
-            }
-        };
-        let ran = playback::run(
-            source,
-            commands,
-            |update| show(presenter, painting, Some(&reports), update),
-            || painting.frames_painted(),
-        );
-        drop(reports);
-        let measured = match driving.join() {
-            Ok(measured) => measured.map_err(Error::from),
-            Err(_panic) => Err(Error::MeasurerPanicked),
-        };
-        let (played, measured) =
-            with_the_measuring(ran.ended.map_err(Error::from), measured, |later| {
-                eprintln!("also failed: {later}");
-            });
-        Coordinated {
-            summary: ran.summary,
-            played,
-            closing: Some(ran.closing),
-            report: measured.map(|measured| Report {
-                recording: source.recording().to_path_buf(),
-                decoding: source.decoding(),
-                options,
-                measured,
-            }),
-        }
-    })
-}
-
-struct WindowControls<'a>(&'a slint::Weak<MainWindow>);
-
-impl Controls for WindowControls<'_> {
-    type Failure = slint::EventLoopError;
-
-    fn seek(&self, to: Duration) -> Result<(), Self::Failure> {
-        let to = milliseconds_of(to);
-        self.0
-            .upgrade_in_event_loop(move |window| window.invoke_want_seek(to))
-    }
-
-    fn play(&self) -> Result<(), Self::Failure> {
-        self.0
-            .upgrade_in_event_loop(|window| window.invoke_play_at_the_viewers_width())
-    }
-
-    fn pause(&self) -> Result<(), Self::Failure> {
-        self.0.upgrade_in_event_loop(|window| window.invoke_pause())
-    }
-
-    fn close(&self) -> Result<(), Self::Failure> {
-        slint::invoke_from_event_loop(close_the_window)
     }
 }
 
@@ -452,79 +223,6 @@ fn queued_or_quit(commands: &SyncSender<Command>, command: Command) -> Result<()
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-enum Unshown {
-    #[error(transparent)]
-    Window(#[from] slint::EventLoopError),
-    #[error(
-        "the measurer is {RENDERED_FRAMES_WAITING_AT_MOST} rendered frames behind and takes no more"
-    )]
-    MeasurerBehind,
-}
-
-fn tell_the_measurer(
-    measurer: Option<&SyncSender<Rendered>>,
-    rendered: Rendered,
-) -> Result<(), Unshown> {
-    match measurer.map(|measurer| measurer.try_send(rendered)) {
-        None | Some(Ok(()) | Err(TrySendError::Disconnected(_))) => Ok(()),
-        Some(Err(TrySendError::Full(_))) => Err(Unshown::MeasurerBehind),
-    }
-}
-
-fn with_the_measuring(
-    played: Result<(), Error>,
-    measured: Result<Measured, Error>,
-    tell_of_a_later_one: impl FnOnce(Error),
-) -> (Result<(), Error>, Option<Measured>) {
-    match (played, measured) {
-        (played, Ok(measured)) => (played, Some(measured)),
-        (Ok(()), Err(unmeasured)) => (Err(unmeasured), None),
-        (Err(unplayed), Err(unmeasured)) => {
-            tell_of_a_later_one(unmeasured);
-            (Err(unplayed), None)
-        }
-    }
-}
-
-fn show(
-    window: &slint::Weak<MainWindow>,
-    painting: &Arc<Painting>,
-    measurer: Option<&SyncSender<Rendered>>,
-    update: ViewUpdate,
-) -> Result<(), Unshown> {
-    let shown =
-        match update {
-            ViewUpdate::Rendered(rendered) => return tell_the_measurer(measurer, rendered),
-            ViewUpdate::Transport { playing } => {
-                window.upgrade_in_event_loop(move |window| window.set_playing(playing))
-            }
-            ViewUpdate::Marks { markers, clips } => window
-                .upgrade_in_event_loop(move |window| put_the_marks_in(&window, &markers, &clips)),
-            ViewUpdate::ClipDragged { clip, now } => window
-                .upgrade_in_event_loop(move |window| put_the_dragged_clip_in(&window, clip, now)),
-            ViewUpdate::SeekTaken => {
-                window.upgrade_in_event_loop(|window| window.invoke_the_seek_was_answered())
-            }
-            ViewUpdate::Picture {
-                frame,
-                a_newer_one_is_wanted,
-            } => {
-                let painting = Arc::clone(painting);
-                window.upgrade_in_event_loop(move |window| {
-                    put_the_picture_in(&window, frame, a_newer_one_is_wanted);
-                    painting.a_frame_was_put_in_the_window();
-                })
-            }
-        };
-    shown.map_err(Unshown::Window)
-}
-
-fn put_the_picture_in(window: &MainWindow, frame: Frame, a_newer_one_is_wanted: bool) {
-    window.set_frame(Image::from_rgba8(frame.pixels));
-    put_the_position_in(window, frame.time, a_newer_one_is_wanted);
-}
-
 fn put_the_position_in(window: &MainWindow, time: Duration, a_newer_one_is_wanted: bool) {
     window.set_time(timecode(time).into());
     window.set_position(milliseconds_of(time));
@@ -579,24 +277,18 @@ fn colour_of(colour: Colour) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMANDS_WAITING_AT_MOST, CloseTimings, Error, Painting, Unshown, colour_of,
-        command_stream, first_failure, put_the_dragged_clip_in, put_the_marks_in,
-        put_the_picture_in, put_the_position_in, show_until_closed, tell_the_measurer,
-        watch_the_painting, with_the_measuring,
+        COMMANDS_WAITING_AT_MOST, CloseTimings, Error, colour_of, command_stream, first_failure,
+        put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, show_until_closed,
     };
-    use crate::coordinator::{Closing, Command, Frame, Rendered, Shown, Sought};
-    use crate::measure::{self, Measured};
     use crate::ui::{MainWindow, Palette, TimelineClip};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+    use rc_player::asked::{Command, Sought};
     use rc_player::clips::{Clip, Colour, Marker};
+    use rc_player::ended::Closing;
     use slint::platform::{PointerEventButton, WindowEvent};
-    use slint::{
-        ComponentHandle, Image, LogicalPosition, Model, PlatformError, SetRenderingNotifierError,
-        SharedPixelBuffer,
-    };
+    use slint::{ComponentHandle, Image, LogicalPosition, Model, PlatformError, SharedPixelBuffer};
     use std::collections::HashSet;
-    use std::sync::Arc;
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
+    use std::sync::mpsc::{Receiver, TryRecvError};
     use std::time::{Duration, Instant};
 
     const ZOOMED_IN: f32 = 20.0;
@@ -796,15 +488,6 @@ mod tests {
         window.window().dispatch_event(WindowEvent::PointerExited);
     }
 
-    fn a_picture_arrives(window: &MainWindow, milliseconds: u64, a_newer_one_is_wanted: bool) {
-        let frame = Frame {
-            pixels: SharedPixelBuffer::new(1, 1),
-            number: 0,
-            time: Duration::from_millis(milliseconds),
-        };
-        put_the_picture_in(window, frame, a_newer_one_is_wanted);
-    }
-
     fn point_at_second(window: &MainWindow, second: f32) -> LogicalPosition {
         let from_the_left = place_of(window, second, 1.0) - place_of(window, 0.0, 1.0);
         point_on_the_timeline(window, from_the_left)
@@ -848,7 +531,7 @@ mod tests {
 
     fn showing_second_15_then_dragged_from_second_40_to_22_and_released() -> MainWindow {
         let (window, _commands) = a_minute_long_window_and_its_commands();
-        a_picture_arrives(&window, 15_000, false);
+        libmpv_tells_its_position(&window, 15_000, false);
         press_the_strip_at_second(&window, 40.0);
         move_the_pointer_to_second(&window, 22.0);
         release_the_pointer_at_second(&window, 22.0);
@@ -1026,49 +709,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_put_in_the_window_is_painted_only_once_the_window_is() {
-        let painting = Painting::default();
-
-        painting.a_frame_was_put_in_the_window();
-        assert_eq!(painting.frames_painted(), 0);
-
-        painting.the_window_was_painted();
-        assert_eq!(painting.frames_painted(), 1);
-    }
-
-    #[test]
-    fn painting_the_window_again_paints_no_new_frame() {
-        let painting = Painting::default();
-        painting.a_frame_was_put_in_the_window();
-
-        painting.the_window_was_painted();
-        painting.the_window_was_painted();
-
-        assert_eq!(painting.frames_painted(), 1);
-    }
-
-    #[test]
-    fn a_window_painted_before_its_first_frame_has_painted_none() {
-        let painting = Painting::default();
-
-        painting.the_window_was_painted();
-
-        assert_eq!(painting.frames_painted(), 0);
-    }
-
-    #[test]
-    fn a_window_that_cannot_tell_when_it_is_painted_says_so() {
-        let window = window_without_a_screen();
-
-        let watching = watch_the_painting(&window, Arc::default());
-
-        assert!(matches!(
-            watching,
-            Err(SetRenderingNotifierError::Unsupported)
-        ));
-    }
-
-    #[test]
     fn the_window_tells_how_many_pixels_wide_and_high_its_viewer_is() {
         let window = window_without_a_screen();
         let viewer = the_one_called(&window, "viewer").size();
@@ -1095,190 +735,6 @@ mod tests {
         assert!(
             matches!(sent.as_slice(), [Command::Play { .. }]),
             "{sent:?}"
-        );
-    }
-
-    #[test]
-    fn the_measurer_plays_with_the_very_command_a_click_on_play_sends() {
-        let (window, commands) = a_minute_long_window_and_its_commands();
-        the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
-        let clicked: Vec<Command> = commands.try_iter().collect();
-
-        window.invoke_play_at_the_viewers_width();
-
-        let invoked: Vec<Command> = commands.try_iter().collect();
-        assert!(
-            matches!(clicked.as_slice(), [Command::Play { viewer_width }] if *viewer_width > 0),
-            "{clicked:?}"
-        );
-        assert_eq!(invoked, clicked);
-    }
-
-    #[test]
-    fn a_seek_wanted_by_the_measurer_goes_through_the_gate_the_pointers_seeks_go_through() {
-        let (window, commands) = a_minute_long_window_and_its_commands();
-
-        window.invoke_want_seek(10_000);
-        window.invoke_want_seek(20_000);
-        window.invoke_want_seek(30_000);
-        assert_eq!(times_sought(&commands), [seconds(10)]);
-
-        the_coordinator_takes_the_seek(&window);
-        assert_eq!(times_sought(&commands), [seconds(30)]);
-
-        the_coordinator_takes_the_seek(&window);
-        assert!(commands.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_seek_wanted_by_the_measurer_is_sent_at_the_width_a_press_on_the_timeline_sends() {
-        let (window, commands) = a_minute_long_window_and_its_commands();
-        the_one_labelled(&window, "Timeline").mock_single_click(PointerEventButton::Left);
-        let pressed: Vec<Command> = commands.try_iter().collect();
-        the_coordinator_takes_the_seek(&window);
-
-        window.invoke_want_seek(30_000);
-
-        let wanted: Vec<Command> = commands.try_iter().collect();
-        let width_of = |sent: &[Command]| match sent {
-            [Command::Seek { viewer_width, .. }, ..] => Some(*viewer_width),
-            _ => None,
-        };
-        assert!(
-            width_of(&pressed).is_some_and(|width| width > 0),
-            "{pressed:?}"
-        );
-        assert_eq!(width_of(&wanted), width_of(&pressed), "{wanted:?}");
-    }
-
-    fn a_frame_rendered(frame: u64) -> Rendered {
-        Rendered {
-            frame,
-            shown: Shown::Fetched,
-            seen_at: Instant::now(),
-            frames_dropped_so_far: 0,
-        }
-    }
-
-    #[test]
-    fn a_rendered_frame_is_passed_on_to_the_measurer() {
-        let (reports, reported) = mpsc::sync_channel(2);
-        let rendered = a_frame_rendered(7);
-
-        let told = tell_the_measurer(Some(&reports), rendered);
-
-        assert!(told.is_ok(), "{told:?}");
-        assert_eq!(reported.try_recv(), Ok(rendered));
-    }
-
-    #[test]
-    fn without_a_measurer_a_rendered_frame_is_told_to_nobody() {
-        let told = tell_the_measurer(None, a_frame_rendered(7));
-
-        assert!(told.is_ok(), "{told:?}");
-    }
-
-    #[test]
-    fn a_measurer_that_takes_no_more_rendered_frames_stops_the_playback() {
-        let (reports, reported) = mpsc::sync_channel(1);
-        tell_the_measurer(Some(&reports), a_frame_rendered(7)).unwrap();
-
-        let told = tell_the_measurer(Some(&reports), a_frame_rendered(8));
-
-        assert!(matches!(told, Err(Unshown::MeasurerBehind)), "{told:?}");
-        assert_eq!(reported.try_iter().count(), 1);
-    }
-
-    #[test]
-    fn a_measurer_that_is_done_is_told_of_no_more_rendered_frames() {
-        let (reports, reported) = mpsc::sync_channel(1);
-        drop(reported);
-
-        let told = tell_the_measurer(Some(&reports), a_frame_rendered(7));
-
-        assert!(told.is_ok(), "{told:?}");
-    }
-
-    fn measured_with_one_start() -> Measured {
-        Measured {
-            starts: vec![Duration::from_millis(280)],
-            ..Measured::default()
-        }
-    }
-
-    fn cut_short() -> Error {
-        Error::Measuring(measure::Error::CutShort)
-    }
-
-    #[test]
-    fn what_was_measured_is_reported_when_playback_and_measuring_went_well() {
-        let mut later = Vec::new();
-
-        let (played, measured) =
-            with_the_measuring(Ok(()), Ok(measured_with_one_start()), |failure| {
-                later.push(failure.to_string());
-            });
-
-        assert!(played.is_ok(), "{played:?}");
-        assert_eq!(measured, Some(measured_with_one_start()));
-        assert_eq!(later, NO_FAILURES);
-    }
-
-    #[test]
-    fn a_measuring_that_failed_is_the_failure_of_a_playback_that_went_well() {
-        let mut later = Vec::new();
-
-        let (played, measured) = with_the_measuring(Ok(()), Err(cut_short()), |failure| {
-            later.push(failure.to_string());
-        });
-
-        assert!(
-            matches!(played, Err(Error::Measuring(measure::Error::CutShort))),
-            "{played:?}"
-        );
-        assert_eq!(measured, None);
-        assert_eq!(later, NO_FAILURES);
-    }
-
-    #[test]
-    fn what_was_measured_is_still_reported_when_playback_failed_afterwards() {
-        let mut later = Vec::new();
-
-        let (played, measured) = with_the_measuring(
-            Err(Error::CoordinatorPanicked),
-            Ok(measured_with_one_start()),
-            |failure| later.push(failure.to_string()),
-        );
-
-        assert!(
-            matches!(played, Err(Error::CoordinatorPanicked)),
-            "{played:?}"
-        );
-        assert_eq!(measured, Some(measured_with_one_start()));
-        assert_eq!(later, NO_FAILURES);
-    }
-
-    #[test]
-    fn of_a_playback_and_a_measuring_that_both_failed_the_playback_is_reported_and_the_measuring_told_of()
-     {
-        let mut later = Vec::new();
-
-        let (played, measured) = with_the_measuring(
-            Err(Error::CoordinatorPanicked),
-            Err(cut_short()),
-            |failure| {
-                later.push(failure.to_string());
-            },
-        );
-
-        assert!(
-            matches!(played, Err(Error::CoordinatorPanicked)),
-            "{played:?}"
-        );
-        assert_eq!(measured, None);
-        assert_eq!(
-            later,
-            ["the measuring failed: the window was closed before the measuring was done"]
         );
     }
 
@@ -1438,20 +894,15 @@ mod tests {
     }
 
     #[test]
-    fn a_seek_through_the_sliders_value_and_one_the_measurer_wants_are_to_rest_there() {
+    fn a_seek_through_the_sliders_value_is_one_to_rest_there() {
         let (window, commands) = a_minute_long_window_and_its_commands();
 
         the_one_labelled(&window, "Timeline").set_accessible_value("12.5");
-        let through_the_slider = seeks_sent(&commands);
-        the_coordinator_takes_the_seek(&window);
-        window.invoke_want_seek(30_000);
-        let wanted_by_the_measurer = seeks_sent(&commands);
 
         assert_eq!(
-            through_the_slider,
+            seeks_sent(&commands),
             [(Duration::from_millis(12_500), Sought::ToRestThere)]
         );
-        assert_eq!(wanted_by_the_measurer, [(seconds(30), Sought::ToRestThere)]);
     }
 
     #[test]
@@ -1690,12 +1141,12 @@ mod tests {
     #[test]
     fn while_the_strip_is_pressed_the_playhead_is_under_the_pointer_whatever_pictures_arrive() {
         let (window, _commands) = a_minute_long_window_and_its_commands();
-        a_picture_arrives(&window, 15_000, false);
+        libmpv_tells_its_position(&window, 15_000, false);
 
         press_the_strip_at_second(&window, 40.0);
         assert_the_playhead_stands_at_second(&window, 40.0);
 
-        a_picture_arrives(&window, 15_033, false);
+        libmpv_tells_its_position(&window, 15_033, false);
         assert_the_playhead_stands_at_second(&window, 40.0);
 
         move_the_pointer_to_second(&window, 22.0);
@@ -1703,7 +1154,7 @@ mod tests {
 
         the_coordinator_takes_the_seek(&window);
         the_coordinator_takes_the_seek(&window);
-        a_picture_arrives(&window, 50_000, false);
+        libmpv_tells_its_position(&window, 50_000, false);
         assert_the_playhead_stands_at_second(&window, 22.0);
     }
 
@@ -1712,11 +1163,11 @@ mod tests {
         let window = showing_second_15_then_dragged_from_second_40_to_22_and_released();
         assert_the_playhead_stands_at_second(&window, 22.0);
 
-        a_picture_arrives(&window, 15_033, false);
+        libmpv_tells_its_position(&window, 15_033, false);
         assert_the_playhead_stands_at_second(&window, 22.0);
 
         the_coordinator_takes_the_seek(&window);
-        a_picture_arrives(&window, 15_066, false);
+        libmpv_tells_its_position(&window, 15_066, false);
         assert_the_playhead_stands_at_second(&window, 22.0);
     }
 
@@ -1726,7 +1177,7 @@ mod tests {
         the_coordinator_takes_the_seek(&window);
         the_coordinator_takes_the_seek(&window);
 
-        a_picture_arrives(&window, 40_000, true);
+        libmpv_tells_its_position(&window, 40_000, true);
 
         assert_the_playhead_stands_at_second(&window, 22.0);
     }
@@ -1737,20 +1188,20 @@ mod tests {
         the_coordinator_takes_the_seek(&window);
         the_coordinator_takes_the_seek(&window);
 
-        a_picture_arrives(&window, 22_500, false);
+        libmpv_tells_its_position(&window, 22_500, false);
         assert_the_playhead_stands_at_second(&window, 22.5);
 
-        a_picture_arrives(&window, 31_000, false);
+        libmpv_tells_its_position(&window, 31_000, false);
         assert_the_playhead_stands_at_second(&window, 31.0);
     }
 
     #[test]
     fn released_after_its_picture_arrived_the_playhead_stands_at_that_picture() {
         let (window, _commands) = a_minute_long_window_and_its_commands();
-        a_picture_arrives(&window, 15_000, false);
+        libmpv_tells_its_position(&window, 15_000, false);
         press_the_strip_at_second(&window, 40.0);
         the_coordinator_takes_the_seek(&window);
-        a_picture_arrives(&window, 40_500, false);
+        libmpv_tells_its_position(&window, 40_500, false);
         assert_the_playhead_stands_at_second(&window, 40.0);
 
         release_the_pointer_at_second(&window, 40.0);
@@ -1761,25 +1212,25 @@ mod tests {
     #[test]
     fn a_seek_through_the_sliders_value_holds_the_playhead_there_until_its_picture_arrives() {
         let (window, _commands) = a_minute_long_window_and_its_commands();
-        a_picture_arrives(&window, 15_000, false);
+        libmpv_tells_its_position(&window, 15_000, false);
 
         the_one_labelled(&window, "Timeline").set_accessible_value("48");
-        a_picture_arrives(&window, 15_033, false);
+        libmpv_tells_its_position(&window, 15_033, false);
         assert_the_playhead_stands_at_second(&window, 48.0);
 
         the_coordinator_takes_the_seek(&window);
-        a_picture_arrives(&window, 48_500, false);
+        libmpv_tells_its_position(&window, 48_500, false);
         assert_the_playhead_stands_at_second(&window, 48.5);
     }
 
     #[test]
     fn a_picture_that_arrives_while_a_seek_waits_for_room_does_not_move_the_playhead() {
         let (window, _commands) = a_minute_long_window_and_its_commands();
-        a_picture_arrives(&window, 15_000, false);
+        libmpv_tells_its_position(&window, 15_000, false);
         fill_the_command_queue_with_pauses(&window);
 
         the_one_labelled(&window, "Timeline").set_accessible_value("48");
-        a_picture_arrives(&window, 15_033, false);
+        libmpv_tells_its_position(&window, 15_033, false);
 
         assert_the_playhead_stands_at_second(&window, 48.0);
     }
@@ -1787,7 +1238,7 @@ mod tests {
     #[test]
     fn dragging_the_handle_leaves_the_playhead_at_the_picture() {
         let (window, _commands) = a_minute_long_window_with_two_clips_and_its_commands();
-        a_picture_arrives(&window, 5_000, false);
+        libmpv_tells_its_position(&window, 5_000, false);
 
         the_one_labelled(&window, "Clip end")
             .mock_drag(point_at_second(&window, 35.0), PointerEventButton::Left);

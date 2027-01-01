@@ -2,10 +2,15 @@ use std::time::Duration;
 
 pub const CLIP_WITH_THE_DRAGGABLE_END: usize = 0;
 
+#[cfg(any(test, feature = "test-support"))]
 const MADE_UP_MARKERS: u32 = 60;
+#[cfg(any(test, feature = "test-support"))]
 const EVERY_SO_MANY_MARKERS_HAS_A_CLIP: usize = 3;
+#[cfg(any(test, feature = "test-support"))]
 const PARTS_OF_A_SLOT: u32 = 8;
+#[cfg(any(test, feature = "test-support"))]
 const MARKER_PLACES_IN_A_SLOT: [u32; 5] = [4, 2, 5, 3, 6];
+#[cfg(any(test, feature = "test-support"))]
 const COLOURS: [Colour; 5] = [
     Colour::Red,
     Colour::Orange,
@@ -13,6 +18,7 @@ const COLOURS: [Colour; 5] = [
     Colour::Blue,
     Colour::Purple,
 ];
+#[cfg(any(test, feature = "test-support"))]
 const PARTS_BEFORE_AND_AFTER_THE_MARKER: [(u32, u32); 4] = [(1, 4), (2, 2), (3, 6), (2, 3)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +73,23 @@ impl Marks {
         }
     }
 
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    pub fn clips(&self) -> &[Clip] {
+        &self.clips
+    }
+
+    pub fn drag_clip_end(&mut self, clip: usize, to: Duration) -> Option<Clip> {
+        let dragged = self.clips.get_mut(clip)?;
+        dragged.end = clamped_edge(Edge::End, to, dragged.marker, self.length);
+        Some(*dragged)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Marks {
     pub fn made_up_for(length: Duration) -> Self {
         let slot = length / MADE_UP_MARKERS;
         let parts_of_a_slot = |parts: u32| slot.saturating_mul(parts) / PARTS_OF_A_SLOT;
@@ -95,20 +118,6 @@ impl Marks {
             })
             .collect();
         Self::new(length, markers, clips)
-    }
-
-    pub fn markers(&self) -> &[Marker] {
-        &self.markers
-    }
-
-    pub fn clips(&self) -> &[Clip] {
-        &self.clips
-    }
-
-    pub fn drag_clip_end(&mut self, clip: usize, to: Duration) -> Option<Clip> {
-        let dragged = self.clips.get_mut(clip)?;
-        dragged.end = clamped_edge(Edge::End, to, dragged.marker, self.length);
-        Some(*dragged)
     }
 }
 

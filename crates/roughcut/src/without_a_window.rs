@@ -1,15 +1,15 @@
-use crate::arguments::{Arguments, Player as PlayerAskedFor};
-use crate::coordinator::{Command, Sought, Timeline};
-use crate::playback::Source;
-use crate::sound::Volume;
+use crate::source::Source;
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv};
 use rc_player::Library;
+use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Marks};
 use rc_player::coordinator::{self, Libmpv, ViewUpdate};
 use rc_player::counted::Counted;
 use rc_player::player::{Controls, Player};
-use rc_tools::ffmpeg::{Decoding, PictureSize};
+use rc_player::timing::Timeline;
+use rc_player::volume::Volume;
+use rc_tools::ffmpeg::PictureSize;
 use rc_tools::sample::{self, Asked};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
@@ -120,14 +120,8 @@ fn within<T: Send + 'static>(what: &'static str, ask: impl FnOnce() -> T + Send 
 
 impl Windowless {
     pub fn on_the_numbered_clip() -> Self {
-        let source = Source::open(Arguments {
-            recording: sample::numbered_frames_clip(),
-            volume: Volume::SILENT,
-            decoding: Decoding::Software,
-            measuring: None,
-            player: PlayerAskedFor::Mpv,
-        })
-        .expect("the numbered clip could not be probed, which needs FFmpeg");
+        let source = Source::open(sample::numbered_frames_clip())
+            .expect("the numbered clip could not be probed, which needs FFmpeg");
         let player = within("starting", || {
             Player::start_without_a_window(&Library::from_environment(), Volume::SILENT)
         })
@@ -409,7 +403,7 @@ impl Drop for Windowless {
 #[cfg(test)]
 mod tests {
     use super::{Shown, VIEWER_WIDTH, Windowless};
-    use crate::coordinator::Command;
+    use rc_player::asked::Command;
     use rc_tools::sample::{self, Asked, FRAMES_ASKED_FOR, LAST_NUMBERED_FRAME};
     use std::thread;
     use std::time::{Duration, Instant};

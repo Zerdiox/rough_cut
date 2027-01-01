@@ -65,7 +65,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    public function play-at-the-viewers-width() {
+    function play-at-the-viewers-width() {
         self.play(viewer.width / 1phx);
     }
 
@@ -79,7 +79,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    public function want-seek(to: duration) {
+    function want-seek(to: duration) {
         self.want(to, false);
     }
 
@@ -122,7 +122,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    title: "RoughCut spike";
+    title: "RoughCut";
     preferred-width: 960px;
     preferred-height: 640px;
 

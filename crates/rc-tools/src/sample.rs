@@ -1,5 +1,4 @@
 use crate::ffmpeg::{PictureSize, Tools};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -197,15 +196,6 @@ pub fn clip_red_on_the_left_blue_on_the_right_marked_as_turned(
         .expect(FFMPEG_IS_NEEDED);
     assert_succeeded(&made);
     clip
-}
-
-pub fn piped(arguments: &[OsString]) -> Vec<u8> {
-    let ran = Command::new(tools().ffmpeg)
-        .args(arguments)
-        .output()
-        .expect(FFMPEG_IS_NEEDED);
-    assert_succeeded(&ran);
-    ran.stdout
 }
 
 fn assert_succeeded(ran: &Output) {
