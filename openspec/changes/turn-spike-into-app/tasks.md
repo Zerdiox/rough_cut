@@ -20,7 +20,7 @@
 - [x] 3.2 Add `cargo xtask fetch-tools`, `pack-tools` and `notices`, copied from Combine & upload: FFmpeg from its pinned build, libmpv from RoughCut's release, all three tools into one zstd stream with a manifest, and the notices naming each build, its licence and where its source is; write failing tests first for the pins, the manifest and the notices' required entries; verify `fetch-tools` fills `target\tools\` and refuses a changed archive, and `pack-tools` output decodes to the same three files
 - [x] 3.3 Add unpacking and the readiness check to `rc-tools`, copied from Combine & upload with its tests adapted first: unpack into `%LOCALAPPDATA%\RoughCut\tools\<bundle id>\` through a temporary folder with a completion marker, free-space check and removal of older bundles; check both programs report a version and libmpv loads; in development use `target\tools\` or `ROUGHCUT_TOOLS`; verify the tests cover a fresh unpack, an already complete folder, an interrupted unpack, too little space and tools that do not start
 - [x] 3.4 Show the start in the window: a getting-ready state with progress, then the usable window, and a plain message for too little disk space, tools kept from running and a missing graphics component; write failing tests first for each message and for the window's states; verify they pass and no controls can be used before the tools are ready
-- [ ] 3.5 Add `cargo xtask dist` and `check-imports` with RoughCut's own list of Windows DLLs, the delay-load table and the bundled DLL's imports; write failing tests first for an exe with the audio DLL, a delay-loaded DLL missing from the bundle, and a bundled DLL needing `vulkan-1.dll`; verify `dist` produces one exe, and that the exe copied alone into an empty folder, with no environment variable set, gets ready, plays the recording and starts at once the second time; note the exe's size and how long the first start takes
+- [x] 3.5 Add `cargo xtask dist` and `check-imports` with RoughCut's own list of Windows DLLs, the delay-load table and the bundled DLL's imports; write failing tests first for an exe with the audio DLL, a delay-loaded DLL missing from the bundle, and a bundled DLL needing `vulkan-1.dll`; verify `dist` produces one exe, and that the exe copied alone into an empty folder, with no environment variable set, gets ready, plays the recording and starts at once the second time; note the exe's size and how long the first start takes
 
 ## 4. Opening a recording and About
 
@@ -37,17 +37,17 @@
 ## 6. Manual check with the dist exe
 
 - [ ] 6.1 Kenny copies the `dist` exe to a folder of its own and starts it by double-click, then ticks each:
-  - [ ] The first start shows it is getting ready, then the window; the second start shows the window at once
-  - [ ] Before a recording is open the window says how to open one
-  - [ ] Open shows the file chooser and the recording's first frame appears
-  - [ ] Play and Pause work, with sound in sync
+  - [x] The first start shows it is getting ready, then the window; the second start shows the window at once
+  - [x] Before a recording is open the window says how to open one
+  - [x] Open shows the file chooser and the recording's first frame appears
+  - [x] Play and Pause work, with sound in sync
   - [ ] Dragging along the timeline follows the pointer, and letting go rests where it was let go
-  - [ ] Step forward and Step back move one frame each
-  - [ ] Playing to the end stops on the last frame, and Play starts again from the beginning
-  - [ ] Resizing the window scales the picture
-  - [ ] About shows the versions, licences and where the sources are
-  - [ ] Closing the window leaves nothing running
-  - [ ] Dropping a recording onto the exe opens it
+  - [x] Step forward and Step back move one frame each
+  - [x] Playing to the end stops on the last frame, and Play starts again from the beginning
+  - [x] Resizing the window scales the picture
+  - [x] About shows the versions, licences and where the sources are
+  - [x] Closing the window leaves nothing running
+  - [x] Dropping a recording onto the exe opens it
 
 ## 7. Follow-up harvest
 
