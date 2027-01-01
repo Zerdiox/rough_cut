@@ -29,7 +29,6 @@ mod without_a_window;
 
 use arguments::Asked;
 use rc_player::{self as mpv, Library};
-use rc_tools::folder;
 use std::env;
 use std::fmt::Display;
 use std::process::ExitCode;
@@ -52,11 +51,11 @@ fn told(done: Result<(), impl Display>) -> ExitCode {
     }
 }
 
-fn print_the_version_of_libmpv() -> Result<(), mpv::Error> {
-    println!(
-        "{}",
-        mpv::version(&Library::in_folder(&folder::in_development()))?
-    );
+fn print_the_version_of_libmpv() -> Result<(), String> {
+    let tools = ready::tools(&mut |_share_that_is_ready| {})
+        .map_err(|unready| messages::could_not_get_ready(&unready))?;
+    let version = mpv::version(&Library::in_folder(&tools)).map_err(|untold| untold.to_string())?;
+    println!("{version}");
     println!(
         "RoughCut is built for {}",
         mpv::version_roughcut_is_built_for()
