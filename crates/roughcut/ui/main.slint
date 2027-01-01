@@ -38,6 +38,7 @@ export component MainWindow inherits Window {
     property <duration> time-sought;
     property <bool> sought-while-dragging;
     property <bool> the-picture-sought-is-awaited;
+    property <bool> the-strip-is-dragged;
     property <duration> playhead-time: strip-pointer.pressed || self.the-picture-sought-is-awaited ? self.time-sought : self.position;
 
     property <bool> a-drag-is-unanswered;
@@ -248,11 +249,18 @@ export component MainWindow inherits Window {
 
                     pointer-event(event) => {
                         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            root.the-strip-is-dragged = true;
                             self.seek-to-the-pointer();
-                        } else if (root.rests-exactly-where-the-strip-is-let-go && event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                            root.want-seek(strip.time-at(self.mouse-x));
-                        } else if (root.rests-exactly-where-the-strip-is-let-go && event.kind == PointerEventKind.cancel && root.sought-while-dragging) {
-                            root.want-seek(root.time-sought);
+                        } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                            if (root.the-strip-is-dragged && root.rests-exactly-where-the-strip-is-let-go) {
+                                root.want-seek(strip.time-at(self.mouse-x));
+                            }
+                            root.the-strip-is-dragged = false;
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            if (root.rests-exactly-where-the-strip-is-let-go && root.sought-while-dragging) {
+                                root.want-seek(root.time-sought);
+                            }
+                            root.the-strip-is-dragged = false;
                         }
                     }
                     moved => {

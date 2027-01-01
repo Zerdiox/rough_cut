@@ -1039,6 +1039,28 @@ mod tests {
     }
 
     #[test]
+    fn a_press_elsewhere_in_the_window_let_go_over_the_strip_seeks_nowhere() {
+        let (window, commands) = a_minute_long_window_that_rests_exactly_and_its_commands();
+        let viewer = the_one_called(&window, "viewer");
+        let on_the_viewer = LogicalPosition::new(
+            viewer.absolute_position().x + viewer.size().width / 2.0,
+            viewer.absolute_position().y + viewer.size().height / 2.0,
+        );
+        window.window().dispatch_event(WindowEvent::PointerMoved {
+            position: on_the_viewer,
+        });
+        window.window().dispatch_event(WindowEvent::PointerPressed {
+            position: on_the_viewer,
+            button: PointerEventButton::Left,
+        });
+
+        move_the_pointer_to_second(&window, 30.0);
+        release_the_pointer_at_second(&window, 30.0);
+
+        assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
+    }
+
+    #[test]
     fn a_right_button_let_go_on_the_strip_seeks_nowhere_though_the_window_rests_exactly() {
         let (window, commands) = a_minute_long_window_that_rests_exactly_and_its_commands();
 
