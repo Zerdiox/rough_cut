@@ -49,7 +49,7 @@ pub fn to_quit() -> ToLibmpv {
     }
 }
 
-pub fn observations_the_window_needs() -> [Observation; 5] {
+pub fn observations_the_window_needs() -> [Observation; 6] {
     let told_as = |property, told_as| Observation { property, told_as };
     [
         told_as(property::POSITION, Format::Double),
@@ -57,6 +57,7 @@ pub fn observations_the_window_needs() -> [Observation; 5] {
         told_as(property::END_REACHED, Format::String),
         told_as(property::FRAMES_DROPPED, Format::Int64),
         told_as(property::NEWEST_SEEK, Format::Int64),
+        told_as(property::SEEKING, Format::String),
     ]
 }
 
@@ -229,7 +230,11 @@ mod tests {
             property: "eof-reached",
             told_as: Format::String,
         }));
-        assert_eq!(observed.len(), 5);
+        assert!(observed.contains(&Observation {
+            property: "seeking",
+            told_as: Format::String,
+        }));
+        assert_eq!(observed.len(), 6);
     }
 
     #[test]

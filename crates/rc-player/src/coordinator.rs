@@ -218,7 +218,9 @@ where
             News::Position(time) => self.hear_of_a_position(time),
             News::PlaybackRestarted => self.hear_of_a_restart(),
             News::BeganTheSeeksUpTo(newest) => self.hear_that_libmpv_began_the_seeks_up_to(newest),
-            News::Other => Ok(()),
+            News::Seeking(false) => self.hear_that_libmpv_seeks_no_more(),
+            News::EventsLost => self.hear_that_libmpv_lost_events(),
+            News::Seeking(true) | News::Other => Ok(()),
         }
     }
 
@@ -228,12 +230,47 @@ where
                 if self.time_sought_that_libmpv_may_still_tell.take() == Some(time) {
                     return Ok(());
                 }
-                self.position = Some(time);
-                self.show_the_position(time, false)
+                let now = self.where_libmpv_stands_now_if_it_rests().unwrap_or(time);
+                self.position = Some(now);
+                self.show_the_position(now, false)
             }
             Some(OnItsWay::AFastSeek { .. }) => self.show_the_position(time, true),
             Some(OnItsWay::TheRecording | OnItsWay::AnExactSeek { .. } | OnItsWay::AStep) => Ok(()),
         }
+    }
+
+    fn where_libmpv_stands_now_if_it_rests(&self) -> Option<Duration> {
+        if self.paused != Some(true) {
+            return None;
+        }
+        self.libmpv.position().ok()
+    }
+
+    fn a_seek_or_a_step_is_on_its_way(&self) -> bool {
+        matches!(
+            self.on_its_way,
+            Some(OnItsWay::AFastSeek { .. } | OnItsWay::AnExactSeek { .. } | OnItsWay::AStep)
+        )
+    }
+
+    fn hear_that_libmpv_seeks_no_more(&mut self) -> Result<(), Stopped<Error, W>> {
+        if !self.a_seek_or_a_step_is_on_its_way() || self.newest_seek_libmpv_has_not_begun.is_some()
+        {
+            return Ok(());
+        }
+        self.see_whether_what_was_on_its_way_has_landed()
+    }
+
+    fn hear_that_libmpv_lost_events(&mut self) -> Result<(), Stopped<Error, W>> {
+        eprintln!(
+            "libmpv lost events because they were not read fast enough, so what is on its way \
+             is looked at again"
+        );
+        if !self.a_seek_or_a_step_is_on_its_way() {
+            return Ok(());
+        }
+        self.newest_seek_libmpv_has_not_begun = None;
+        self.see_whether_what_was_on_its_way_has_landed()
     }
 
     fn hear_of_a_restart(&mut self) -> Result<(), Stopped<Error, W>> {
@@ -391,16 +428,17 @@ where
         }
         let last_frame = self.timeline.last_frame;
         let frames = self.steps_waiting.signum();
+        let at_the_end = self.stands_at_the_end();
         let next = match (frames, self.frame_libmpv_stands_at()) {
-            (1, Some(frame)) if frame >= last_frame => None,
+            (1, _) if at_the_end => None,
             (1, _) => Some((Transport::StepForward, OnItsWay::AStep)),
             (-1, Some(FIRST_FRAME)) => None,
-            (-1, Some(frame)) if frame >= last_frame => {
-                let before_the_last = last_frame.saturating_sub(1);
+            (-1, Some(frame)) if at_the_end => {
+                let before_the_one_it_stands_at = frame.min(last_frame).saturating_sub(1);
                 let to = self
                     .timeline
                     .frame_rate
-                    .seek_time_for_frame(before_the_last);
+                    .seek_time_for_frame(before_the_one_it_stands_at);
                 Some((Transport::SeekExactly(to), OnItsWay::AnExactSeek { to }))
             }
             (-1, _) => Some((Transport::StepBack, OnItsWay::AStep)),
@@ -756,6 +794,15 @@ mod tests {
         coordinator.hear(News::PlaybackRestarted).unwrap();
     }
 
+    fn libmpv_comes_to_stand_at_and_tells_so(
+        coordinator: &mut Staged<'_>,
+        libmpv: &ScriptedLibmpv,
+        at: Duration,
+    ) {
+        *libmpv.position.borrow_mut() = Ok(at);
+        coordinator.hear(News::Position(at)).unwrap();
+    }
+
     fn resting_at<'a>(libmpv: &'a ScriptedLibmpv, seen: &Seen, position: Duration) -> Staged<'a> {
         let mut coordinator = coordinator_on(libmpv, seen);
         coordinator.hear(News::Paused(true)).unwrap();
@@ -885,6 +932,7 @@ mod tests {
             observing("eof-reached", Format::String),
             observing("frame-drop-count", Format::Int64),
             observing("user-data/roughcut-newest-seek", Format::Int64),
+            observing("seeking", Format::String),
             command("loadfile", &[RECORDING]),
         ]
     }
@@ -1079,9 +1127,7 @@ mod tests {
             seen_since_last_asked(&seen),
             [ViewUpdate::SeekTaken, the_picture_at(FRAME_102_582)]
         );
-        coordinator
-            .hear(News::Position(Duration::from_secs(3423)))
-            .unwrap();
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, Duration::from_secs(3423));
         assert_eq!(
             seen_since_last_asked(&seen),
             [the_picture_at(Duration::from_secs(3423))]
@@ -1197,6 +1243,158 @@ mod tests {
             [the_picture_at(ONE_FRAME_BEFORE_THE_LAST)]
         );
         assert_eq!(libmpv.sent_since_last_asked(), [step_back()]);
+    }
+
+    const ONE_FRAME_AFTER_FRAME_102_582: Duration = Duration::new(3422, 852_766_666);
+    const HALF_A_FRAME_BEFORE_THE_SECOND_BEFORE_THE_LAST: &str = "6845.522016666";
+
+    #[test]
+    fn a_step_forward_where_libmpv_says_the_recording_ended_is_not_sent_though_a_frame_is_counted_after_it()
+     {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
+        coordinator.hear(News::EndReached(true)).unwrap();
+
+        coordinator.handle(STEP_FORWARD).unwrap();
+
+        assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
+    }
+
+    #[test]
+    fn a_step_back_where_libmpv_says_the_recording_ended_seeks_to_the_frame_before_the_one_it_stands_at()
+     {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
+        coordinator.hear(News::EndReached(true)).unwrap();
+
+        coordinator.handle(STEP_BACK).unwrap();
+
+        assert_eq!(
+            libmpv.sent_since_last_asked(),
+            [
+                ToLibmpv::Pause(true),
+                exact_seek_to(HALF_A_FRAME_BEFORE_THE_SECOND_BEFORE_THE_LAST)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_position_from_before_a_landing_that_is_told_after_it_is_not_shown() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
+        coordinator.handle(STEP_FORWARD).unwrap();
+        playback_restarts_at(&mut coordinator, &libmpv, ONE_FRAME_AFTER_FRAME_102_582);
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(ONE_FRAME_AFTER_FRAME_102_582)]
+        );
+
+        coordinator.hear(News::Position(FRAME_102_582)).unwrap();
+
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(ONE_FRAME_AFTER_FRAME_102_582)]
+        );
+    }
+
+    #[test]
+    fn a_position_told_while_paused_is_shown_as_libmpv_has_it_now() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
+        libmpv.lands_at(ONE_FRAME_AFTER_FRAME_102_582);
+
+        coordinator.hear(News::Position(FRAME_102_582)).unwrap();
+
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(ONE_FRAME_AFTER_FRAME_102_582)]
+        );
+    }
+
+    #[test]
+    fn when_libmpv_lost_events_a_step_on_its_way_is_looked_at_again_and_the_one_that_waits_goes_on()
+    {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
+        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(STEP_FORWARD).unwrap();
+        libmpv.sent_since_last_asked();
+        libmpv.lands_at(ONE_FRAME_AFTER_FRAME_102_582);
+
+        coordinator.hear(News::EventsLost).unwrap();
+
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(ONE_FRAME_AFTER_FRAME_102_582)]
+        );
+        assert_eq!(libmpv.sent_since_last_asked(), [step_forward()]);
+    }
+
+    #[test]
+    fn when_libmpv_lost_events_while_it_still_seeks_what_is_on_its_way_stays_on_its_way() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
+        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(STEP_FORWARD).unwrap();
+        libmpv.sent_since_last_asked();
+        *libmpv.seeking.borrow_mut() = Ok(true);
+
+        coordinator.hear(News::EventsLost).unwrap();
+
+        assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
+        assert_eq!(libmpv.sent_since_last_asked(), NOTHING_SENT);
+    }
+
+    #[test]
+    fn a_seek_libmpv_ends_without_restarting_playback_has_landed_once_libmpv_says_it_seeks_no_more()
+    {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
+        coordinator.handle(seek_to_rest_at(FRAME_102_582)).unwrap();
+        seen_since_last_asked(&seen);
+        libmpv_begins_the_newest_seek(&mut coordinator, &libmpv);
+        libmpv.lands_at(FRAME_102_582);
+
+        coordinator.hear(News::Seeking(false)).unwrap();
+
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(FRAME_102_582)]
+        );
+    }
+
+    #[test]
+    fn libmpv_seeking_no_more_before_it_began_the_newest_seek_is_not_that_seeks_landing() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
+        coordinator.handle(seek_to_rest_at(FRAME_102_582)).unwrap();
+        seen_since_last_asked(&seen);
+
+        coordinator.hear(News::Seeking(false)).unwrap();
+
+        assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
+    }
+
+    #[test]
+    fn libmpv_seeking_no_more_while_the_recording_loads_shows_nothing() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = coordinator_on(&libmpv, &seen);
+        coordinator
+            .load_once_the_picture_can_be_drawn(&a_picture_that(Ok(())))
+            .unwrap();
+
+        coordinator.hear(News::Seeking(false)).unwrap();
+
+        assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
     }
 
     #[test]
@@ -1376,9 +1574,7 @@ mod tests {
             [ToLibmpv::Pause(true), step_forward()]
         );
 
-        coordinator
-            .hear(News::Position(Duration::from_secs(3423)))
-            .unwrap();
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, Duration::from_secs(3423));
         assert_eq!(
             seen_since_last_asked(&seen),
             [the_picture_at(Duration::from_secs(3423))]
@@ -1604,7 +1800,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
 
-        coordinator.hear(News::Position(FRAME_102_582)).unwrap();
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, FRAME_102_582);
 
         assert_eq!(
             seen_since_last_asked(&seen),
@@ -1642,9 +1838,7 @@ mod tests {
             seen_since_last_asked(&seen),
             [the_picture_at(FRAME_102_582)]
         );
-        coordinator
-            .hear(News::Position(Duration::from_secs(3423)))
-            .unwrap();
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, Duration::from_secs(3423));
         assert_eq!(
             seen_since_last_asked(&seen),
             [the_picture_at(Duration::from_secs(3423))]
@@ -1747,7 +1941,7 @@ mod tests {
             .unwrap();
         seen_since_last_asked(&seen);
 
-        coordinator.hear(News::Position(sought)).unwrap();
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, sought);
 
         assert_eq!(seen_since_last_asked(&seen), [the_picture_at(sought)]);
     }
@@ -1893,9 +2087,7 @@ mod tests {
         assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
 
         playback_restarts_at(&mut coordinator, &libmpv, Duration::ZERO);
-        coordinator
-            .hear(News::Position(Duration::from_millis(33)))
-            .unwrap();
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, Duration::from_millis(33));
         assert_eq!(
             seen_since_last_asked(&seen),
             [
@@ -2072,7 +2264,8 @@ mod tests {
 
     #[test]
     fn what_libmpv_tells_between_what_the_window_asks_is_shown() {
-        let libmpv = ScriptedLibmpv::with_news([
+        let libmpv = ScriptedLibmpv::standing_at(Duration::from_millis(33));
+        libmpv.news.borrow_mut().extend([
             Ok(News::Paused(true)),
             Ok(News::Other),
             Ok(News::PlaybackRestarted),
@@ -2087,7 +2280,7 @@ mod tests {
             Some(
                 [
                     ViewUpdate::Transport { playing: false },
-                    the_picture_at(Duration::ZERO),
+                    the_picture_at(Duration::from_millis(33)),
                     the_picture_at(Duration::from_millis(33)),
                 ]
                 .as_slice()
@@ -2389,7 +2582,7 @@ mod tests {
             )
         );
         assert_eq!(
-            libmpv.sent.take().get(6..),
+            libmpv.sent.take().get(7..),
             Some([ToLibmpv::Pause(false), ToLibmpv::Pause(true)].as_slice())
         );
     }
@@ -2483,6 +2676,6 @@ mod tests {
 
         closing_later.join().unwrap();
         assert!(ended.is_ok(), "{ended:?}");
-        assert_eq!(libmpv.sent.take().len(), 6);
+        assert_eq!(libmpv.sent.take().len(), 7);
     }
 }

@@ -13,6 +13,8 @@ pub enum News {
     FramesDropped(u64),
     PlaybackRestarted,
     BeganTheSeeksUpTo(i64),
+    Seeking(bool),
+    EventsLost,
     Other,
 }
 
@@ -40,6 +42,7 @@ pub fn told_by(event: Option<Result<Event, mpv::Error>>) -> Result<Option<News>,
         Some(Err(reported)) => Err(Trouble::Reported(reported)),
         Some(Ok(Event::EndFile(EndOfFile::Failed(why)))) => Err(Trouble::TheFileFailed(why)),
         Some(Ok(Event::PlaybackRestart)) => Ok(Some(News::PlaybackRestarted)),
+        Some(Ok(Event::QueueOverflow)) => Ok(Some(News::EventsLost)),
         Some(Ok(Event::PropertyChange { name, change })) => Ok(Some(changed(&name, &change))),
         Some(Ok(_)) => Ok(Some(News::Other)),
     }
@@ -52,6 +55,7 @@ fn changed(name: &str, change: &PropertyData) -> News {
         }
         (property::PAUSE, PropertyData::Str(said)) => yes_or_no(said).map(News::Paused),
         (property::END_REACHED, PropertyData::Str(said)) => yes_or_no(said).map(News::EndReached),
+        (property::SEEKING, PropertyData::Str(said)) => yes_or_no(said).map(News::Seeking),
         (property::FRAMES_DROPPED, PropertyData::Int64(so_far)) => {
             u64::try_from(*so_far).ok().map(News::FramesDropped)
         }
@@ -319,6 +323,22 @@ mod tests {
         assert_eq!(
             told_by(Some(Err(unknown_format.clone()))),
             Err(Trouble::Reported(unknown_format))
+        );
+    }
+
+    #[test]
+    fn libmpv_telling_whether_it_seeks_and_that_it_lost_events_are_news() {
+        assert_eq!(
+            told_by_a_change_of("seeking", PropertyData::Str("no".to_owned())),
+            Ok(Some(News::Seeking(false)))
+        );
+        assert_eq!(
+            told_by_a_change_of("seeking", PropertyData::Str("yes".to_owned())),
+            Ok(Some(News::Seeking(true)))
+        );
+        assert_eq!(
+            told_by(Some(Ok(Event::QueueOverflow))),
+            Ok(Some(News::EventsLost))
         );
     }
 }

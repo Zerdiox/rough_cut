@@ -156,11 +156,70 @@ pub fn a_new_frame_is_among(news: u64) -> bool {
     news & mpv::A_NEW_FRAME_WAITS != 0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resized {
+    ToTheSizeAsked,
+    NotForWantOfRoom,
+}
+
+pub trait DrawSteps<Proof> {
+    fn canvas(&self) -> Size;
+    fn image_is_in_the_window(&self) -> bool;
+    fn viewer(&self) -> Option<Size>;
+    fn libmpv_called_back_since_the_last_render(&self) -> bool;
+    fn news_of_libmpv(&mut self) -> u64;
+    fn resize(&mut self, current: &Proof, to: Size) -> Resized;
+    fn let_libmpv_draw(&mut self, current: &Proof, what: Draws);
+    fn put_the_image_in_the_window(&mut self, current: &Proof);
+}
+
+pub fn draw_in_order<Proof>(steps: &mut impl DrawSteps<Proof>, current: &Proof) {
+    let libmpv_called_back_since_the_last_render = steps.libmpv_called_back_since_the_last_render();
+    let libmpv_has_a_new_frame = a_new_frame_is_among(steps.news_of_libmpv());
+    let pass = Pass::planned(
+        steps.canvas(),
+        steps.image_is_in_the_window(),
+        steps.viewer(),
+        libmpv_has_a_new_frame,
+        libmpv_called_back_since_the_last_render,
+    );
+    if let Some(size) = pass.resize_to
+        && steps.resize(current, size) == Resized::NotForWantOfRoom
+    {
+        return;
+    }
+    if let Some(what_libmpv_draws) = pass.libmpv_draws {
+        steps.let_libmpv_draw(current, what_libmpv_draws);
+    }
+    if pass.image_goes_to_the_window {
+        steps.put_the_image_in_the_window(current);
+    }
+}
+
+pub trait TeardownSteps<Proof> {
+    fn tell_that_the_window_closes(&mut self);
+    fn take_the_image_out_of_the_window(&mut self);
+    fn free_the_render_context(&mut self, current: &Proof);
+    fn delete_the_canvas(&mut self, current: &Proof);
+}
+
+pub fn tear_down_in_order<Proof>(steps: &mut impl TeardownSteps<Proof>, current: &Proof) {
+    steps.tell_that_the_window_closes();
+    steps.take_the_image_out_of_the_window();
+    steps.free_the_render_context(current);
+    steps.delete_the_canvas(current);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Drawn, Draws, Pass, a_new_frame_is_among};
+    use super::{
+        DrawSteps, Drawn, Draws, Pass, Resized, TeardownSteps, a_new_frame_is_among, draw_in_order,
+        tear_down_in_order,
+    };
     use crate::redraw::RedrawRequests;
+    use rc_platform::mpv;
     use rc_platform::opengl::Size;
+    use std::cell::RefCell;
     use std::convert::Infallible;
 
     const NO_TROUBLES: [&str; 0] = [];
@@ -430,5 +489,186 @@ mod tests {
         drawn.trouble("the picture got no room".to_owned());
 
         assert_eq!(drawn.troubles(), ["the picture got no room"]);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        AskedWhetherLibmpvCalledBack,
+        AskedLibmpvForItsNews,
+        Resized(Size),
+        LibmpvDrew(Draws),
+        ImagePutInTheWindow,
+        ToldThatTheWindowCloses,
+        ImageTakenOutOfTheWindow,
+        RenderContextFreed,
+        CanvasDeleted,
+    }
+
+    struct Recorded {
+        steps: RefCell<Vec<Step>>,
+        canvas: Size,
+        viewer: Option<Size>,
+        image_is_in_the_window: bool,
+        libmpv_has_a_new_frame: bool,
+        there_is_room_to_resize: bool,
+    }
+
+    impl Recorded {
+        fn with_a_canvas_and_a_viewer_of(canvas: Size, viewer: Size) -> Self {
+            Self {
+                steps: RefCell::default(),
+                canvas,
+                viewer: Some(viewer),
+                image_is_in_the_window: true,
+                libmpv_has_a_new_frame: true,
+                there_is_room_to_resize: true,
+            }
+        }
+    }
+
+    impl DrawSteps<()> for Recorded {
+        fn canvas(&self) -> Size {
+            self.canvas
+        }
+
+        fn image_is_in_the_window(&self) -> bool {
+            self.image_is_in_the_window
+        }
+
+        fn viewer(&self) -> Option<Size> {
+            self.viewer
+        }
+
+        fn libmpv_called_back_since_the_last_render(&self) -> bool {
+            self.steps
+                .borrow_mut()
+                .push(Step::AskedWhetherLibmpvCalledBack);
+            false
+        }
+
+        fn news_of_libmpv(&mut self) -> u64 {
+            self.steps.borrow_mut().push(Step::AskedLibmpvForItsNews);
+            if self.libmpv_has_a_new_frame {
+                mpv::A_NEW_FRAME_WAITS
+            } else {
+                0
+            }
+        }
+
+        fn resize(&mut self, _current: &(), to: Size) -> Resized {
+            self.steps.borrow_mut().push(Step::Resized(to));
+            if self.there_is_room_to_resize {
+                Resized::ToTheSizeAsked
+            } else {
+                Resized::NotForWantOfRoom
+            }
+        }
+
+        fn let_libmpv_draw(&mut self, _current: &(), what: Draws) {
+            self.steps.borrow_mut().push(Step::LibmpvDrew(what));
+        }
+
+        fn put_the_image_in_the_window(&mut self, _current: &()) {
+            self.steps.borrow_mut().push(Step::ImagePutInTheWindow);
+        }
+    }
+
+    impl TeardownSteps<()> for Recorded {
+        fn tell_that_the_window_closes(&mut self) {
+            self.steps.borrow_mut().push(Step::ToldThatTheWindowCloses);
+        }
+
+        fn take_the_image_out_of_the_window(&mut self) {
+            self.steps.borrow_mut().push(Step::ImageTakenOutOfTheWindow);
+        }
+
+        fn free_the_render_context(&mut self, _current: &()) {
+            self.steps.borrow_mut().push(Step::RenderContextFreed);
+        }
+
+        fn delete_the_canvas(&mut self, _current: &()) {
+            self.steps.borrow_mut().push(Step::CanvasDeleted);
+        }
+    }
+
+    #[test]
+    fn a_pass_asks_whether_libmpv_called_back_before_it_asks_libmpv_for_its_news() {
+        let mut recorded = Recorded::with_a_canvas_and_a_viewer_of(size(640, 360), size(640, 360));
+
+        draw_in_order(&mut recorded, &());
+
+        assert_eq!(
+            recorded.steps.take(),
+            [
+                Step::AskedWhetherLibmpvCalledBack,
+                Step::AskedLibmpvForItsNews,
+                Step::LibmpvDrew(Draws::ANewFrame),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_canvas_is_resized_before_libmpv_draws_and_the_image_goes_to_the_window_last() {
+        let mut recorded = Recorded::with_a_canvas_and_a_viewer_of(size(640, 360), size(960, 540));
+
+        draw_in_order(&mut recorded, &());
+
+        assert_eq!(
+            recorded.steps.take().get(2..),
+            Some(
+                [
+                    Step::Resized(size(960, 540)),
+                    Step::LibmpvDrew(Draws::ANewFrame),
+                    Step::ImagePutInTheWindow,
+                ]
+                .as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn a_canvas_that_cannot_be_resized_is_neither_drawn_into_nor_put_in_the_window() {
+        let mut recorded = Recorded::with_a_canvas_and_a_viewer_of(size(640, 360), size(960, 540));
+        recorded.there_is_room_to_resize = false;
+
+        draw_in_order(&mut recorded, &());
+
+        assert_eq!(
+            recorded.steps.take().get(2..),
+            Some([Step::Resized(size(960, 540))].as_slice())
+        );
+    }
+
+    #[test]
+    fn a_window_without_a_viewer_to_draw_in_is_left_alone() {
+        let mut recorded = Recorded::with_a_canvas_and_a_viewer_of(size(640, 360), size(640, 360));
+        recorded.viewer = None;
+
+        draw_in_order(&mut recorded, &());
+
+        assert_eq!(
+            recorded.steps.take(),
+            [
+                Step::AskedWhetherLibmpvCalledBack,
+                Step::AskedLibmpvForItsNews
+            ]
+        );
+    }
+
+    #[test]
+    fn tearing_down_tells_the_window_closes_then_empties_the_window_then_frees_what_drew() {
+        let mut recorded = Recorded::with_a_canvas_and_a_viewer_of(size(640, 360), size(640, 360));
+
+        tear_down_in_order(&mut recorded, &());
+
+        assert_eq!(
+            recorded.steps.take(),
+            [
+                Step::ToldThatTheWindowCloses,
+                Step::ImageTakenOutOfTheWindow,
+                Step::RenderContextFreed,
+                Step::CanvasDeleted,
+            ]
+        );
     }
 }
