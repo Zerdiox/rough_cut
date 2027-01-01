@@ -4,7 +4,8 @@ use crate::pack_tools;
 use crate::workspace;
 use anyhow::{Context, Result, ensure};
 use object::LittleEndian;
-use object::read::pe::PeFile64;
+use object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI;
+use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile64};
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -184,6 +185,11 @@ pub fn imports_of(pe: &[u8]) -> Result<Imports> {
     Ok(imports)
 }
 
+pub fn opens_a_console(pe: &[u8]) -> Result<bool> {
+    let file = PeFile64::parse(pe).context("not a 64-bit Windows program or DLL")?;
+    Ok(file.nt_headers().optional_header().subsystem() == IMAGE_SUBSYSTEM_WINDOWS_CUI)
+}
+
 pub fn run() -> Result<ExitCode> {
     let root = workspace::root()?;
     fetch_tools::run()?;
@@ -225,6 +231,7 @@ pub fn check_imports(exe: &Path) -> Result<ExitCode> {
             .with_context(|| format!("reading what {} imports", file.display()))
     };
     let of_the_exe = read(exe)?;
+    let shows_a_console_beside_its_window = opens_a_console(&fs::read(exe)?)?;
     let tools = fetch_tools::tools_folder()?;
     let bundled = BUNDLED
         .iter()
@@ -250,6 +257,13 @@ pub fn check_imports(exe: &Path) -> Result<ExitCode> {
     for need in &judged.needs_the_pc_has_to_meet {
         println!("check-imports: {need}");
     }
+    if shows_a_console_beside_its_window {
+        eprintln!(
+            "check-imports: the exe is built as a console program, so Windows opens a console \
+             window beside its own; a release build must not be"
+        );
+        return Ok(ExitCode::FAILURE);
+    }
     if judged.failures.is_empty() {
         println!("check-imports: passed");
         return Ok(ExitCode::SUCCESS);
@@ -266,7 +280,7 @@ pub fn check_imports(exe: &Path) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bundled, Imports, Judged, is_part_of_windows, judge};
+    use super::{Bundled, Imports, Judged, is_part_of_windows, judge, opens_a_console};
     use std::collections::BTreeSet;
 
     fn names(dlls: &[&str]) -> BTreeSet<String> {
@@ -418,6 +432,15 @@ mod tests {
         ] {
             assert!(is_part_of_windows(dll), "{dll}");
         }
+    }
+
+    #[test]
+    fn a_program_built_for_the_console_is_told_apart_from_one_built_for_windows() {
+        let this_test_program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let the_file_manager_of_windows = std::fs::read(r"C:\Windows\explorer.exe").unwrap();
+
+        assert!(opens_a_console(&this_test_program).unwrap());
+        assert!(!opens_a_console(&the_file_manager_of_windows).unwrap());
     }
 
     #[test]

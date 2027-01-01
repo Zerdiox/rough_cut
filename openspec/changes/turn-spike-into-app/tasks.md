@@ -36,12 +36,12 @@
 
 ## 6. Manual check with the dist exe
 
-- [ ] 6.1 Kenny copies the `dist` exe to a folder of its own and starts it by double-click, then ticks each:
+- [x] 6.1 Kenny copies the `dist` exe to a folder of its own and starts it by double-click, then ticks each:
   - [x] The first start shows it is getting ready, then the window; the second start shows the window at once
   - [x] Before a recording is open the window says how to open one
   - [x] Open shows the file chooser and the recording's first frame appears
   - [x] Play and Pause work, with sound in sync
-  - [ ] Dragging along the timeline follows the pointer, and letting go rests where it was let go
+  - [x] Dragging along the timeline follows the pointer, and letting go rests where it was let go
   - [x] Step forward and Step back move one frame each
   - [x] Playing to the end stops on the last frame, and Play starts again from the beginning
   - [x] Resizing the window scales the picture
