@@ -1,0 +1,319 @@
+import { Button, Palette, ScrollView, Switch } from "std-widgets.slint";
+
+export { Palette }
+
+export struct TimelineMarker {
+    time: duration,
+    colour: color,
+}
+
+export struct TimelineClip {
+    start: duration,
+    end: duration,
+    end-can-be-dragged: bool,
+}
+
+export component MainWindow inherits Window {
+    in property <bool> playing;
+    in property <string> time: "00:00:00.000";
+    in property <image> frame;
+    in property <duration> position;
+    in property <duration> length;
+    in property <float> seconds-between-frames;
+    in property <[TimelineMarker]> markers;
+    in property <[TimelineClip]> clips;
+    in property <bool> rests-exactly-where-the-strip-is-let-go;
+    out property <int> viewer-width-in-pixels: round(viewer.width / 1phx);
+    out property <int> viewer-height-in-pixels: round(viewer.height / 1phx);
+
+    callback play(viewer-width: int);
+    callback pause();
+    callback step-back(viewer-width: int);
+    callback step-forward(viewer-width: int);
+    callback seek(to: duration, viewer-width: int, while-dragging: bool) -> bool;
+    callback drag-clip-end(clip: int, to: duration) -> bool;
+
+    property <bool> a-seek-is-unanswered;
+    property <bool> a-seek-waits;
+    property <duration> time-sought;
+    property <bool> sought-while-dragging;
+    property <bool> the-picture-sought-is-awaited;
+    property <duration> playhead-time: strip-pointer.pressed || self.the-picture-sought-is-awaited ? self.time-sought : self.position;
+
+    property <bool> a-drag-is-unanswered;
+    property <bool> a-drag-waits;
+    property <int> clip-dragged;
+    property <duration> end-wanted;
+
+    public function the-seek-was-answered() {
+        self.a-seek-is-unanswered = false;
+        if (self.a-seek-waits) {
+            self.send-the-newest-seek();
+        }
+    }
+
+    public function a-picture-arrived(a-newer-one-is-wanted: bool) {
+        if (!a-newer-one-is-wanted && !self.a-seek-is-unanswered && !self.a-seek-waits) {
+            self.the-picture-sought-is-awaited = false;
+        }
+    }
+
+    function send-the-newest-seek() {
+        if (self.seek(self.time-sought, viewer.width / 1phx, self.sought-while-dragging)) {
+            self.a-seek-waits = false;
+            self.a-seek-is-unanswered = true;
+        }
+    }
+
+    public function play-at-the-viewers-width() {
+        self.play(viewer.width / 1phx);
+    }
+
+    function want(to: duration, while-dragging: bool) {
+        self.time-sought = to;
+        self.sought-while-dragging = while-dragging;
+        self.the-picture-sought-is-awaited = true;
+        self.a-seek-waits = true;
+        if (!self.a-seek-is-unanswered) {
+            self.send-the-newest-seek();
+        }
+    }
+
+    public function want-seek(to: duration) {
+        self.want(to, false);
+    }
+
+    public function the-drag-was-answered() {
+        self.a-drag-is-unanswered = false;
+        if (self.a-drag-waits) {
+            self.send-the-newest-drag();
+        }
+    }
+
+    function send-the-newest-drag() {
+        if (self.drag-clip-end(self.clip-dragged, self.end-wanted)) {
+            self.a-drag-waits = false;
+            self.a-drag-is-unanswered = true;
+        }
+    }
+
+    function want-clip-end(clip: int, to: duration) {
+        self.clip-dragged = clip;
+        self.end-wanted = to;
+        self.a-drag-waits = true;
+        if (!self.a-drag-is-unanswered) {
+            self.send-the-newest-drag();
+        }
+    }
+
+    Timer {
+        interval: 20ms;
+        running: root.a-seek-waits && !root.a-seek-is-unanswered;
+        triggered => {
+            root.send-the-newest-seek();
+        }
+    }
+
+    Timer {
+        interval: 20ms;
+        running: root.a-drag-waits && !root.a-drag-is-unanswered;
+        triggered => {
+            root.send-the-newest-drag();
+        }
+    }
+
+    title: "RoughCut spike";
+    preferred-width: 960px;
+    preferred-height: 640px;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: end;
+
+            theme-switch := Switch {
+                text: "Dark";
+                accessible-label: "Dark theme";
+                checked: Palette.color-scheme == ColorScheme.dark;
+                toggled => {
+                    Palette.color-scheme = self.checked ? ColorScheme.dark : ColorScheme.light;
+                }
+            }
+        }
+
+        viewer := Rectangle {
+            vertical-stretch: 1;
+            min-height: 180px;
+            background: #101010;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.frame;
+                image-fit: contain;
+            }
+        }
+
+        transport := HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+
+            Button {
+                text: "Step back";
+                accessible-label: "Step back";
+                clicked => {
+                    root.step-back(viewer.width / 1phx);
+                }
+            }
+
+            Button {
+                text: root.playing ? "Pause" : "Play";
+                accessible-label: root.playing ? "Pause" : "Play";
+                primary: true;
+                clicked => {
+                    if (root.playing) {
+                        root.pause();
+                    } else {
+                        root.play-at-the-viewers-width();
+                    }
+                }
+            }
+
+            Button {
+                text: "Step forward";
+                accessible-label: "Step forward";
+                clicked => {
+                    root.step-forward(viewer.width / 1phx);
+                }
+            }
+
+            Text {
+                text: root.time;
+                vertical-alignment: center;
+            }
+
+            zoom := Switch {
+                text: "Zoom 20x";
+                accessible-label: "Zoom";
+            }
+        }
+
+        timeline := Rectangle {
+            height: 96px;
+            background: Palette.alternate-background;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: 4px;
+            accessible-role: slider;
+            accessible-label: "Timeline";
+            accessible-value: root.position / 1s;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: root.length / 1s;
+            accessible-value-step: root.seconds-between-frames;
+            accessible-action-set-value(seconds) => {
+                if (seconds.is-float()) {
+                    root.want-seek(seconds.to-float() * 1s);
+                }
+            }
+            accessible-action-increment => {
+                root.step-forward(viewer.width / 1phx);
+            }
+            accessible-action-decrement => {
+                root.step-back(viewer.width / 1phx);
+            }
+
+            strip := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width * (zoom.checked ? 20 : 1);
+                content-height: self.visible-height;
+
+                pure function place-of(time: duration) -> length {
+                    root.length > 0 ? self.content-width * (time / root.length) : 0
+                }
+
+                pure function time-at(place: length) -> duration {
+                    self.content-width > 0 ? root.length * clamp(place / self.content-width, 0, 1) : 0
+                }
+
+                strip-pointer := TouchArea {
+                    width: strip.content-width;
+                    height: strip.content-height;
+
+                    function seek-to-the-pointer() {
+                        root.want(strip.time-at(self.mouse-x), true);
+                    }
+
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            self.seek-to-the-pointer();
+                        } else if (root.rests-exactly-where-the-strip-is-let-go && event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                            root.want-seek(strip.time-at(self.mouse-x));
+                        } else if (root.rests-exactly-where-the-strip-is-let-go && event.kind == PointerEventKind.cancel && root.sought-while-dragging) {
+                            root.want-seek(root.time-sought);
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            self.seek-to-the-pointer();
+                        }
+                    }
+                }
+
+                for clip[index] in root.clips: clip-block := Rectangle {
+                    x: strip.place-of(clip.start);
+                    y: strip.content-height * 0.4;
+                    width: strip.place-of(clip.end) - self.x;
+                    height: strip.content-height * 0.45;
+                    background: Palette.accent-background.transparentize(0.55);
+
+                    if clip.end-can-be-dragged: handle := Rectangle {
+                        x: parent.width - self.width / 2;
+                        y: -6px;
+                        width: 8px;
+                        height: parent.height + 12px;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: Palette.background;
+                        background: #ffb224;
+                        accessible-role: slider;
+                        accessible-label: "Clip end";
+                        accessible-value: clip.end / 1s;
+                        accessible-value-minimum: 0;
+                        accessible-value-maximum: root.length / 1s;
+                        accessible-action-set-value(seconds) => {
+                            if (seconds.is-float()) {
+                                root.want-clip-end(index, seconds.to-float() * 1s);
+                            }
+                        }
+
+                        TouchArea {
+                            mouse-cursor: ew-resize;
+                            moved => {
+                                if (self.pressed) {
+                                    root.want-clip-end(index, strip.time-at(clip-block.x + handle.x + self.mouse-x));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for marker in root.markers: marker-line := Rectangle {
+                    x: strip.place-of(marker.time) - self.width / 2;
+                    width: 2px;
+                    height: strip.content-height;
+                    background: marker.colour;
+                }
+
+                playhead := Rectangle {
+                    x: strip.place-of(root.playhead-time) - self.width / 2;
+                    width: 2px;
+                    height: strip.content-height;
+                    background: Palette.foreground;
+                }
+            }
+        }
+    }
+}

@@ -28,3 +28,7 @@ duplicate work. Losing the notes and colors between the two tools also loses why
 - Open questions: markers per exported clip (times relative to the clip) or one list for the whole
   recording; whether markers inside a clip should also be written into the clip file itself as
   chapters, and whether Resolve reads those.
+- Added 2026-12-31, from forum reports, unverified: Resolve already shows the chapters OBS writes
+  into a Hybrid MP4 as markers, users report them appearing twice and not being removable, and the
+  Deliver page's "Chapters from markers" does not detect them. Check what Resolve does with a
+  recording's own chapters before handing it the same markers a second way.
