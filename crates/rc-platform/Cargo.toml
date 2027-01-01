@@ -1,0 +1,24 @@
+[package]
+name = "rc-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+test-support = ["dep:libmpv2-sys"]
+
+[dependencies]
+glow.workspace = true
+libmpv2.workspace = true
+libmpv2-sys = { workspace = true, optional = true }
+slint.workspace = true
+thiserror.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[dev-dependencies]
+libmpv2-sys.workspace = true
+
+[lints]
+workspace = true

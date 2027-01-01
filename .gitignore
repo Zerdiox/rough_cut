@@ -6,4 +6,5 @@
 /.idea/
 .venv/
 __pycache__/
-/spike/slint-playback/target/
+/target/
+/spike/

@@ -1,0 +1,18 @@
+[package]
+name = "rc-player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+test-support = ["rc-platform/test-support"]
+
+[dependencies]
+libmpv2.workspace = true
+rc-platform.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
