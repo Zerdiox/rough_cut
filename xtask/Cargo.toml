@@ -8,9 +8,18 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+blake3.workspace = true
 proc-macro2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sevenz-rust2.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+zip.workspace = true
+zstd = { workspace = true, features = ["zstdmt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

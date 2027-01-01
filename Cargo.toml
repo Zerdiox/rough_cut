@@ -15,16 +15,23 @@ rc-player = { path = "crates/rc-player" }
 rc-tools = { path = "crates/rc-tools" }
 
 anyhow = "1.0.104"
+blake3 = "1.8.7"
 glow = "0.18.0"
 i-slint-backend-testing = "=1.19.1"
 libmpv2-sys = "4.0.1"
 proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
+sevenz-rust2 = { version = "0.30.0", default-features = false }
+sha2 = "0.11.1"
 slint = "=1.19.1"
 slint-build = "=1.19.1"
+tempfile = "3.27.0"
 thiserror = "2.0.21"
+ureq = "3.5.1"
 windows-sys = "0.61.2"
+zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
+zstd = "0.14.3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

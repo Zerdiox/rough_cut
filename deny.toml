@@ -29,6 +29,7 @@ confidence-threshold = 0.8
 unused-allowed-license = "allow"
 exceptions = [
     { crate = "libmpv2-sys", allow = ["LGPL-2.1"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [licenses.private]
