@@ -10,8 +10,8 @@ use rc_player::redraw::RedrawRequests;
 use slint::{ComponentHandle, Image};
 use std::mem;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
 
 const TOP_OF_THE_PICTURE_IN_THE_FIRST_ROW_OF_THE_TEXTURE: bool = false;
 struct Drawing {
@@ -22,7 +22,7 @@ struct Drawing {
 }
 
 pub struct Picture {
-    player: Renders,
+    player_once_started: Arc<OnceLock<Renders>>,
     window: slint::Weak<MainWindow>,
     redraws: Arc<RedrawRequests>,
     tell_whether_it_can_be_drawn: SyncSender<Result<(), Error>>,
@@ -34,13 +34,13 @@ pub struct Picture {
 impl Picture {
     pub fn in_the_viewer_of(
         window: &MainWindow,
-        player: Renders,
+        player_once_started: Arc<OnceLock<Renders>>,
         drawn: Rc<Drawn>,
         tell_that_the_window_closes: impl Fn() + 'static,
     ) -> (Self, Receiver<Result<(), Error>>) {
         let (tell_whether_it_can_be_drawn, told) = mpsc::sync_channel(1);
         let picture = Self {
-            player,
+            player_once_started,
             window: window.as_weak(),
             redraws: Arc::default(),
             tell_whether_it_can_be_drawn,
@@ -52,13 +52,26 @@ impl Picture {
     }
 
     fn set_up(&mut self, current: Option<&ContextSlintMadeCurrent<'_>>) {
-        let can_be_drawn = current
-            .ok_or(Error::NotOpenGl)
-            .and_then(|current| self.start_drawing(current))
-            .map(|drawing| {
-                self.drawing = Some(drawing);
-                self.drawn.libmpv_got_its_render_context();
-            });
+        if current.is_none() {
+            self.tell_whether_it_can_be_drawn(Err(Error::NotOpenGl));
+        }
+    }
+
+    fn start_drawing_once_the_player_is_started(&mut self, current: &ContextSlintMadeCurrent<'_>) {
+        if self.drawing.is_some() {
+            return;
+        }
+        let Some(player) = self.player_once_started.get().cloned() else {
+            return;
+        };
+        let can_be_drawn = self.start_drawing(&player, current).map(|drawing| {
+            self.drawing = Some(drawing);
+            self.drawn.libmpv_got_its_render_context();
+        });
+        self.tell_whether_it_can_be_drawn(can_be_drawn);
+    }
+
+    fn tell_whether_it_can_be_drawn(&self, can_be_drawn: Result<(), Error>) {
         if let Err(TrySendError::Full(told_to_nobody) | TrySendError::Disconnected(told_to_nobody)) =
             self.tell_whether_it_can_be_drawn.try_send(can_be_drawn)
             && let Err(undrawable) = told_to_nobody
@@ -67,11 +80,13 @@ impl Picture {
         }
     }
 
-    fn start_drawing(&self, current: &ContextSlintMadeCurrent<'_>) -> Result<Drawing, Error> {
+    fn start_drawing(
+        &self,
+        player: &Renders,
+        current: &ContextSlintMadeCurrent<'_>,
+    ) -> Result<Drawing, Error> {
         let canvas = Canvas::create(current, Size::SMALLEST)?;
-        let made = self
-            .player
-            .context_made_while_slints_context_is_current(&canvas, current);
+        let made = player.context_made_while_slints_context_is_current(&canvas, current);
         tell_of_opengl_errors(&self.drawn, &made, "made its render context");
         let mut libmpv = match made.returned {
             Ok(libmpv) => libmpv,
@@ -255,6 +270,7 @@ impl DrawnWithTheWindow for Picture {
     }
 
     fn the_window_is_about_to_be_drawn(&mut self, current: &ContextSlintMadeCurrent<'_>) {
+        self.start_drawing_once_the_player_is_started(current);
         self.draw(current);
     }
 

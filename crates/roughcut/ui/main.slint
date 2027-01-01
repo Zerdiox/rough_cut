@@ -1,4 +1,4 @@
-import { Button, Palette, ScrollView, Switch } from "std-widgets.slint";
+import { Button, ListView, Palette, ProgressIndicator, ScrollView, Switch } from "std-widgets.slint";
 
 export { Palette }
 
@@ -13,7 +13,23 @@ export struct TimelineClip {
     end-can-be-dragged: bool,
 }
 
+export enum Stage {
+    getting-ready,
+    could-not-get-ready,
+    ready,
+}
+
 export component MainWindow inherits Window {
+    in property <Stage> stage: Stage.getting-ready;
+    in property <float> share-that-is-ready;
+    in property <string> why-it-could-not-get-ready;
+    in property <bool> a-recording-is-open;
+    in property <bool> the-first-frame-is-shown: true;
+    in property <string> what-could-not-be-opened;
+    in property <string> version;
+    in property <[string]> about-lines;
+    property <bool> about-is-shown;
+    out property <bool> the-recording-can-be-used: root.stage == Stage.ready && root.a-recording-is-open && root.the-first-frame-is-shown && !root.about-is-shown;
     in property <bool> playing;
     in property <string> time: "00:00:00.000";
     in property <image> frame;
@@ -26,6 +42,7 @@ export component MainWindow inherits Window {
     out property <int> viewer-width-in-pixels: round(viewer.width / 1phx);
     out property <int> viewer-height-in-pixels: round(viewer.height / 1phx);
 
+    callback open();
     callback play(viewer-width: int);
     callback pause();
     callback step-back(viewer-width: int);
@@ -132,7 +149,33 @@ export component MainWindow inherits Window {
         spacing: 12px;
 
         HorizontalLayout {
-            alignment: end;
+            spacing: 8px;
+
+            Button {
+                text: "Open";
+                accessible-label: "Open";
+                enabled: root.stage == Stage.ready && !root.about-is-shown;
+                clicked => {
+                    root.open();
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                text: root.what-could-not-be-opened;
+                accessible-role: text;
+                accessible-label: root.what-could-not-be-opened;
+            }
+
+            Button {
+                text: root.about-is-shown ? "Back" : "About";
+                accessible-label: root.about-is-shown ? "Back" : "About";
+                clicked => {
+                    root.about-is-shown = !root.about-is-shown;
+                }
+            }
 
             theme-switch := Switch {
                 text: "Dark";
@@ -154,6 +197,68 @@ export component MainWindow inherits Window {
                 height: 100%;
                 source: root.frame;
                 image-fit: contain;
+                visible: root.a-recording-is-open && !root.about-is-shown;
+            }
+
+            if root.stage == Stage.getting-ready && !root.about-is-shown: VerticalLayout {
+                alignment: center;
+                padding: 48px;
+                spacing: 12px;
+
+                Text {
+                    horizontal-alignment: center;
+                    color: #f0f0f0;
+                    text: "RoughCut is getting ready. This happens once and takes a moment.";
+                    accessible-label: "Getting ready";
+                }
+
+                ProgressIndicator {
+                    progress: root.share-that-is-ready;
+                    accessible-label: "Progress of getting ready";
+                }
+            }
+
+            if root.stage == Stage.could-not-get-ready && !root.about-is-shown: Text {
+                width: parent.width - 96px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                color: #f0f0f0;
+                text: root.why-it-could-not-get-ready;
+                accessible-role: text;
+                accessible-label: root.why-it-could-not-get-ready;
+            }
+
+            if root.stage == Stage.ready && !root.a-recording-is-open && !root.about-is-shown: Text {
+                width: parent.width - 96px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                color: #f0f0f0;
+                text: "Open a recording to start: choose Open, or drop a recording onto RoughCut's icon.";
+                accessible-label: "How to open a recording";
+            }
+
+            if root.about-is-shown: Rectangle {
+                background: Palette.background;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "RoughCut " + root.version;
+                        font-size: 18px;
+                        accessible-label: "RoughCut " + root.version;
+                    }
+
+                    ListView {
+                        accessible-label: "Versions, licences and sources";
+                        for line in root.about-lines: Text {
+                            text: line;
+                        }
+                    }
+                }
             }
         }
 
@@ -164,6 +269,7 @@ export component MainWindow inherits Window {
             Button {
                 text: "Step back";
                 accessible-label: "Step back";
+                enabled: root.the-recording-can-be-used;
                 clicked => {
                     root.step-back(viewer.width / 1phx);
                 }
@@ -173,6 +279,7 @@ export component MainWindow inherits Window {
                 text: root.playing ? "Pause" : "Play";
                 accessible-label: root.playing ? "Pause" : "Play";
                 primary: true;
+                enabled: root.the-recording-can-be-used;
                 clicked => {
                     if (root.playing) {
                         root.pause();
@@ -185,6 +292,7 @@ export component MainWindow inherits Window {
             Button {
                 text: "Step forward";
                 accessible-label: "Step forward";
+                enabled: root.the-recording-can-be-used;
                 clicked => {
                     root.step-forward(viewer.width / 1phx);
                 }
@@ -214,15 +322,19 @@ export component MainWindow inherits Window {
             accessible-value-maximum: root.length / 1s;
             accessible-value-step: root.seconds-between-frames;
             accessible-action-set-value(seconds) => {
-                if (seconds.is-float()) {
+                if (root.the-recording-can-be-used && seconds.is-float()) {
                     root.want-seek(seconds.to-float() * 1s);
                 }
             }
             accessible-action-increment => {
-                root.step-forward(viewer.width / 1phx);
+                if (root.the-recording-can-be-used) {
+                    root.step-forward(viewer.width / 1phx);
+                }
             }
             accessible-action-decrement => {
-                root.step-back(viewer.width / 1phx);
+                if (root.the-recording-can-be-used) {
+                    root.step-back(viewer.width / 1phx);
+                }
             }
 
             strip := ScrollView {
@@ -242,6 +354,7 @@ export component MainWindow inherits Window {
                 strip-pointer := TouchArea {
                     width: strip.content-width;
                     height: strip.content-height;
+                    enabled: root.the-recording-can-be-used;
 
                     function seek-to-the-pointer() {
                         root.want(strip.time-at(self.mouse-x), true);

@@ -3,6 +3,7 @@
     reason = "Windows loads libmpv-2.dll from a folder of our choosing only through LoadLibraryW, a foreign function; libmpv is a C library, so each of its functions is a foreign one, called here once each behind a safe function that makes its arguments valid, and the values it answers with are read through the pointers it hands out, also the picture it gives for a screenshot; libmpv draws through OpenGL, whose functions are foreign ones that need the window's context current, and each is called only with the proof that Slint made it current for its rendering notifier; and Slint cannot check the texture it is lent"
 )]
 
+pub mod disk;
 pub mod mpv;
 pub mod opengl;
 #[cfg(any(test, feature = "test-support"))]

@@ -3,7 +3,7 @@ use rc_platform::mpv::{self, Commands, Event, Events, Format, PropertyData};
 use rc_player::Library;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Marks};
-use rc_player::coordinator::{self, Arrived, ViewUpdate};
+use rc_player::coordinator::{self, Arrived, Carried, Recording, ViewUpdate};
 use rc_player::counted::Counted;
 use rc_player::listener::Listening;
 use rc_player::player::{Looks, Player};
@@ -142,15 +142,21 @@ impl Windowless {
         thread::spawn(move || {
             let ran = coordinator::run(
                 &controls,
-                &recording,
-                timeline,
-                marks,
+                Recording {
+                    file: &recording,
+                    timeline,
+                    marks,
+                },
                 &picture_can_be_drawn,
                 &arrivals,
+                &mut Carried::default(),
                 |update| show.send(update),
             );
             let ended = Ended {
-                well: ran.ended.map_err(|stopped| stopped.to_string()),
+                well: ran
+                    .ended
+                    .map(|_until_the_window_closed| ())
+                    .map_err(|stopped| stopped.to_string()),
                 counted: ran.counted,
             };
             if tell_the_end.send(ended).is_err() {

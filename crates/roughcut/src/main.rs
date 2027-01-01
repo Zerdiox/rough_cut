@@ -1,9 +1,17 @@
 #[forbid(unsafe_code)]
+mod about;
+#[forbid(unsafe_code)]
 mod app;
 #[forbid(unsafe_code)]
 mod arguments;
 #[forbid(unsafe_code)]
+mod embedded;
+#[forbid(unsafe_code)]
+mod messages;
+#[forbid(unsafe_code)]
 mod picture;
+#[forbid(unsafe_code)]
+mod ready;
 #[forbid(unsafe_code)]
 mod source;
 #[expect(

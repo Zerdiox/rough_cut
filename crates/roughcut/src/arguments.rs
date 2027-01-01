@@ -13,14 +13,12 @@ pub enum Asked {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arguments {
-    pub recording: PathBuf,
+    pub recording: Option<PathBuf>,
     pub volume: Volume,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("usage: roughcut <recording> [--volume <0.0..1.0>]\n   or: roughcut --mpv-version")]
-    NoRecording,
     #[error("only one recording can be played, but a second one was given: {0:?}")]
     SecondRecording(OsString),
     #[error("--volume needs a number from 0.0 to 1.0")]
@@ -55,7 +53,7 @@ pub fn parse(given: impl IntoIterator<Item = OsString>) -> Result<Asked, Error> 
         }
     }
     Ok(Asked::Show(Arguments {
-        recording: recording.ok_or(Error::NoRecording)?,
+        recording,
         volume: volume.unwrap_or(Volume::FULL),
     }))
 }
@@ -96,7 +94,7 @@ mod tests {
 
     fn shown(recording: &str, volume: Volume) -> Arguments {
         Arguments {
-            recording: PathBuf::from(recording),
+            recording: Some(PathBuf::from(recording)),
             volume,
         }
     }
@@ -117,9 +115,21 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_is_needed() {
-        assert_eq!(parsed(&[]), Err(Error::NoRecording));
-        assert_eq!(parsed(&["--volume", "0.5"]), Err(Error::NoRecording));
+    fn without_a_recording_the_window_opens_with_nothing_in_it() {
+        assert_eq!(
+            parsed(&[]),
+            Ok(Asked::Show(Arguments {
+                recording: None,
+                volume: Volume::FULL
+            }))
+        );
+        assert_eq!(
+            parsed(&["--volume", "0.5"]),
+            Ok(Asked::Show(Arguments {
+                recording: None,
+                volume: Volume::new(0.5).unwrap()
+            }))
+        );
     }
 
     #[test]

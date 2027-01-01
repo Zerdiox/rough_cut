@@ -10,7 +10,7 @@ use crate::ended::{Closing, Stopped};
 use crate::timing::Timeline;
 use rc_platform::mpv;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvError};
 use std::time::{Duration, Instant};
 
@@ -26,10 +26,17 @@ pub trait Libmpv {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arrived {
+    Open(PathBuf),
     Asked(Command),
     Heard(News),
     Troubled(Trouble),
     TheWindowCloses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Served {
+    UntilTheWindowClosed,
+    UntilAnotherWasAskedFor(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,9 +77,15 @@ impl fmt::Display for ReadBack {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    seeks_numbered: i64,
+    libmpv_tells_of_changes: bool,
+}
+
 #[derive(Debug)]
 pub struct Ran<W> {
-    pub ended: Result<(), Stopped<Error, W>>,
+    pub ended: Result<Served, Stopped<Error, W>>,
     pub read_back: ReadBack,
     pub counted: Counted,
     pub closing: Closing,
@@ -107,6 +120,7 @@ struct Coordinator<'a, P, Show> {
     frames_dropped: Option<u64>,
     counted: Counted,
     seeks_numbered: i64,
+    libmpv_tells_of_changes: bool,
     newest_seek_libmpv_has_not_begun: Option<i64>,
 }
 
@@ -137,8 +151,15 @@ where
             frames_dropped: None,
             counted: Counted::default(),
             seeks_numbered: 0,
+            libmpv_tells_of_changes: false,
             newest_seek_libmpv_has_not_begun: None,
         }
+    }
+
+    fn carrying_on(mut self, carried: &Carried) -> Self {
+        self.seeks_numbered = carried.seeks_numbered;
+        self.libmpv_tells_of_changes = carried.libmpv_tells_of_changes;
+        self
     }
 
     fn show_the_marks(&mut self) -> Result<(), Stopped<Error, W>> {
@@ -160,13 +181,16 @@ where
                 return Ok(Loading::NotAskedBecauseTheWindowClosedUnpainted);
             }
         }
-        for observation in commands::observations_the_window_needs() {
-            self.libmpv
-                .send(&ToLibmpv::Observe(observation))
-                .map_err(|why| Error::NotObserved {
-                    property: observation.property,
-                    why,
-                })?;
+        if !self.libmpv_tells_of_changes {
+            for observation in commands::observations_the_window_needs() {
+                self.libmpv
+                    .send(&ToLibmpv::Observe(observation))
+                    .map_err(|why| Error::NotObserved {
+                        property: observation.property,
+                        why,
+                    })?;
+            }
+            self.libmpv_tells_of_changes = true;
         }
         let load = commands::to_load(self.recording)?;
         self.libmpv.send(&load).map_err(|why| Error::LoadNotAsked {
@@ -177,7 +201,7 @@ where
         Ok(Loading::Asked)
     }
 
-    fn serve(&mut self, arrivals: &Receiver<Arrived>) -> Result<(), Stopped<Error, W>> {
+    fn serve(&mut self, arrivals: &Receiver<Arrived>) -> Result<Served, Stopped<Error, W>> {
         loop {
             match arrivals.recv() {
                 Ok(Arrived::Asked(command)) => self.handle(command)?,
@@ -185,7 +209,12 @@ where
                 Ok(Arrived::Troubled(trouble)) => {
                     return Err(Stopped::Playback(self.failure_of(trouble)));
                 }
-                Ok(Arrived::TheWindowCloses) | Err(RecvError) => return Ok(()),
+                Ok(Arrived::Open(another)) => {
+                    return Ok(Served::UntilAnotherWasAskedFor(another));
+                }
+                Ok(Arrived::TheWindowCloses) | Err(RecvError) => {
+                    return Ok(Served::UntilTheWindowClosed);
+                }
             }
         }
     }
@@ -494,16 +523,28 @@ where
     }
 }
 
+pub struct Recording<'a> {
+    pub file: &'a Path,
+    pub timeline: Timeline,
+    pub marks: Marks,
+}
+
 pub fn run<W>(
     libmpv: &impl Libmpv,
-    recording: &Path,
-    timeline: Timeline,
-    marks: Marks,
+    recording: Recording<'_>,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
     arrivals: &Receiver<Arrived>,
+    carried: &mut Carried,
     show: impl FnMut(ViewUpdate) -> Result<(), W>,
 ) -> Ran<W> {
-    let mut coordinator = Coordinator::new(libmpv, recording, timeline, marks, show);
+    let mut coordinator = Coordinator::new(
+        libmpv,
+        recording.file,
+        recording.timeline,
+        recording.marks,
+        show,
+    )
+    .carrying_on(carried);
     let ended = coordinator
         .show_the_marks()
         .and_then(|()| {
@@ -513,10 +554,14 @@ pub fn run<W>(
         })
         .and_then(|loading| match loading {
             Loading::Asked => coordinator.serve(arrivals),
-            Loading::NotAskedBecauseTheWindowClosedUnpainted => Ok(()),
+            Loading::NotAskedBecauseTheWindowClosedUnpainted => Ok(Served::UntilTheWindowClosed),
         });
     let served_until = Instant::now();
     let read_back = coordinator.read_back();
+    *carried = Carried {
+        seeks_numbered: coordinator.seeks_numbered,
+        libmpv_tells_of_changes: coordinator.libmpv_tells_of_changes,
+    };
     Ran {
         ended,
         read_back,
@@ -530,7 +575,10 @@ pub fn run<W>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arrived, Coordinator, Libmpv, Loading, ReadBack, ViewUpdate, run};
+    use super::{
+        Arrived, Carried, Coordinator, Libmpv, Loading, ReadBack, Recording, Served, ViewUpdate,
+        run,
+    };
     use crate::Error;
     use crate::asked::{Command, Sought};
     use crate::clips::{Clip, Colour, Marker, Marks};
@@ -831,7 +879,7 @@ mod tests {
     }
 
     struct Outcome {
-        ended: Result<(), Stopped<Error, &'static str>>,
+        ended: Result<Served, Stopped<Error, &'static str>>,
         read_back: ReadBack,
         counted: Counted,
         sent: Vec<ToLibmpv>,
@@ -896,11 +944,14 @@ mod tests {
             );
             let ran = run(
                 &staging.libmpv,
-                &staging.recording,
-                the_recordings_timeline(),
-                a_minute_with_one_clip_from_10_to_20_seconds(),
+                Recording {
+                    file: &staging.recording,
+                    timeline: the_recordings_timeline(),
+                    marks: a_minute_with_one_clip_from_10_to_20_seconds(),
+                },
                 &staging.picture,
                 &arrivals,
+                &mut Carried::default(),
                 |update| {
                     seen.push(update);
                     the_window_fails_with.map_or(Ok(()), Err)
@@ -2538,21 +2589,79 @@ mod tests {
     fn served(
         libmpv: &ScriptedLibmpv,
         arrivals: &Receiver<Arrived>,
-    ) -> (Result<(), Stopped<Error, &'static str>>, Vec<ViewUpdate>) {
+    ) -> (
+        Result<Served, Stopped<Error, &'static str>>,
+        Vec<ViewUpdate>,
+    ) {
+        served_carrying(libmpv, arrivals, &mut Carried::default())
+    }
+
+    fn served_carrying(
+        libmpv: &ScriptedLibmpv,
+        arrivals: &Receiver<Arrived>,
+        carried: &mut Carried,
+    ) -> (
+        Result<Served, Stopped<Error, &'static str>>,
+        Vec<ViewUpdate>,
+    ) {
         let mut seen = Vec::new();
         let ran = run(
             libmpv,
-            Path::new(RECORDING),
-            the_recordings_timeline(),
-            a_minute_with_one_clip_from_10_to_20_seconds(),
+            Recording {
+                file: Path::new(RECORDING),
+                timeline: the_recordings_timeline(),
+                marks: a_minute_with_one_clip_from_10_to_20_seconds(),
+            },
             &a_picture_that(Ok(())),
             arrivals,
+            carried,
             |update| {
                 seen.push(update);
                 Ok(())
             },
         );
         (ran.ended, seen)
+    }
+
+    #[test]
+    fn a_second_recording_on_the_same_player_is_not_observed_again_and_its_seeks_are_numbered_on() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let mut carried = Carried::default();
+        let first = arrivals_of([
+            Arrived::Asked(seek_to_rest_at(FRAME_102_582)),
+            Arrived::Open(PathBuf::from(r"D:\clips\another.mp4")),
+        ]);
+        let second = arrivals_of([
+            Arrived::Asked(seek_to_rest_at(FRAME_102_582)),
+            Arrived::TheWindowCloses,
+        ]);
+        let observations = |sent: &[ToLibmpv]| {
+            sent.iter()
+                .filter(|sent| matches!(sent, ToLibmpv::Observe(_)))
+                .count()
+        };
+
+        let (first_ended, _seen) = served_carrying(&libmpv, &first, &mut carried);
+        let sent_for_the_first = libmpv.sent.take();
+        let (second_ended, _seen) = served_carrying(&libmpv, &second, &mut carried);
+        let sent_for_the_second = libmpv.sent.take();
+
+        assert!(first_ended.is_ok(), "{first_ended:?}");
+        assert!(second_ended.is_ok(), "{second_ended:?}");
+
+        assert_eq!(observations(&sent_for_the_first), 6);
+        assert_eq!(observations(&sent_for_the_second), 0);
+        assert!(
+            sent_for_the_second.iter().any(|sent| matches!(
+                sent,
+                ToLibmpv::Command {
+                    name: "loadfile",
+                    ..
+                }
+            )),
+            "{sent_for_the_second:?}"
+        );
+        assert_eq!(*libmpv.seeks_numbered.borrow(), [1, 2]);
     }
 
     #[test]
@@ -2584,6 +2693,40 @@ mod tests {
         assert_eq!(
             libmpv.sent.take().get(7..),
             Some([ToLibmpv::Pause(false), ToLibmpv::Pause(true)].as_slice())
+        );
+    }
+
+    #[test]
+    fn asking_to_open_another_recording_ends_the_serving_of_this_one_and_names_the_other() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let arrivals = arrivals_of([
+            Arrived::Heard(News::Paused(true)),
+            Arrived::Open(PathBuf::from(r"D:\clips\another.mp4")),
+            Arrived::Asked(PLAY),
+        ]);
+
+        let (ended, _seen) = served(&libmpv, &arrivals);
+
+        assert!(
+            matches!(&ended, Ok(Served::UntilAnotherWasAskedFor(another)) if another == Path::new(r"D:\clips\another.mp4")),
+            "{ended:?}"
+        );
+        assert_eq!(
+            arrivals.try_iter().collect::<Vec<_>>(),
+            [Arrived::Asked(PLAY)]
+        );
+    }
+
+    #[test]
+    fn a_window_that_closes_ends_the_serving_and_says_so() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let arrivals = arrivals_of([Arrived::TheWindowCloses]);
+
+        let (ended, _seen) = served(&libmpv, &arrivals);
+
+        assert!(
+            matches!(ended, Ok(Served::UntilTheWindowClosed)),
+            "{ended:?}"
         );
     }
 

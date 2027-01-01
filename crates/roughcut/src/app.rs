@@ -1,7 +1,6 @@
 mod with_libmpv;
 
 use crate::arguments::Arguments;
-use crate::source::Source;
 use crate::ui::{MainWindow, TimelineClip, TimelineMarker};
 use rc_player as mpv;
 use rc_player::asked::{Command, Sought};
@@ -33,6 +32,8 @@ pub enum Error {
     WindowUnreachable(#[from] slint::EventLoopError),
     #[error("the thread that listens to libmpv could not be started: {0}")]
     ListenerNotStarted(io::Error),
+    #[error("{0}")]
+    CouldNotGetReady(String),
     #[error("the coordinator thread panicked")]
     CoordinatorPanicked,
     #[error("the window could not be hidden: {0}")]
@@ -124,36 +125,10 @@ impl fmt::Display for CloseTimings {
     }
 }
 
-struct Coordinated {
-    played: Result<(), Error>,
-    closing: Option<Closing>,
-}
-
-impl Coordinated {
-    fn without_playing(failure: Error) -> Self {
-        Self {
-            played: Err(failure),
-            closing: None,
-        }
-    }
-}
-
 fn close_the_window() {
     if let Err(unclosed) = slint::quit_event_loop() {
         eprintln!("the window could not be closed: {unclosed}");
     }
-}
-
-fn show_the_timeline(
-    window: &slint::Weak<MainWindow>,
-    source: &Source,
-) -> Result<(), slint::EventLoopError> {
-    let length = milliseconds_of(source.length());
-    let seconds_between_frames = source.time_between_frames().as_secs_f32();
-    window.upgrade_in_event_loop(move |window| {
-        window.set_length(length);
-        window.set_seconds_between_frames(seconds_between_frames);
-    })
 }
 
 fn milliseconds_of(time: Duration) -> i64 {
@@ -237,6 +212,7 @@ fn queued_or_quit(commands: &SyncSender<Arrived>, command: Command) -> Result<()
 }
 
 fn put_the_position_in(window: &MainWindow, time: Duration, a_newer_one_is_wanted: bool) {
+    window.set_the_first_frame_is_shown(true);
     window.set_time(timecode(time).into());
     window.set_position(milliseconds_of(time));
     window.invoke_a_picture_arrived(a_newer_one_is_wanted);
@@ -294,7 +270,7 @@ mod tests {
         put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
         show_until_closed,
     };
-    use crate::ui::{MainWindow, Palette, TimelineClip};
+    use crate::ui::{MainWindow, Palette, Stage, TimelineClip};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use rc_player::asked::{Command, Sought};
     use rc_player::clips::{Clip, Colour, Marker};
@@ -302,7 +278,9 @@ mod tests {
     use rc_player::ended::Closing;
     use slint::platform::{PointerEventButton, WindowEvent};
     use slint::{ComponentHandle, Image, LogicalPosition, Model, PlatformError, SharedPixelBuffer};
+    use std::cell::Cell;
     use std::collections::HashSet;
+    use std::rc::Rc;
     use std::sync::mpsc::{self, Receiver, TryRecvError};
     use std::time::{Duration, Instant};
 
@@ -355,6 +333,8 @@ mod tests {
     fn a_minute_long_window_and_its_commands() -> (MainWindow, Asked) {
         let window = window_without_a_screen();
         let commands = command_stream(&window);
+        window.set_stage(Stage::Ready);
+        window.set_a_recording_is_open(true);
         window.set_length(60_000);
         (window, commands)
     }
@@ -1077,11 +1057,174 @@ mod tests {
         assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
     }
 
+    const CONTROLS_OF_A_RECORDING: [&str; 3] = ["Play", "Step back", "Step forward"];
+
+    fn a_window_at(stage: Stage) -> (MainWindow, Asked, Rc<Cell<u32>>) {
+        let window = window_without_a_screen();
+        let commands = command_stream(&window);
+        let times_open_was_asked = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&times_open_was_asked);
+        window.on_open(move || counted.set(counted.get() + 1));
+        window.set_stage(stage);
+        window.set_length(60_000);
+        (window, commands, times_open_was_asked)
+    }
+
+    fn everything_of_a_recording_is_tried(window: &MainWindow) {
+        for label in CONTROLS_OF_A_RECORDING {
+            the_one_labelled(window, label).mock_single_click(PointerEventButton::Left);
+        }
+        the_one_labelled(window, "Timeline").set_accessible_value("12.5");
+        the_one_labelled(window, "Timeline").mock_single_click(PointerEventButton::Left);
+    }
+
+    fn can_be_used(window: &MainWindow, label: &str) -> Option<bool> {
+        the_one_labelled(window, label).accessible_enabled()
+    }
+
+    #[test]
+    fn while_roughcut_gets_ready_the_window_says_so_and_no_control_can_be_used() {
+        let (window, commands, times_open_was_asked) = a_window_at(Stage::GettingReady);
+        window.set_share_that_is_ready(0.4);
+
+        the_one_labelled(&window, "Getting ready");
+        the_one_labelled(&window, "Progress of getting ready");
+        the_one_labelled(&window, "Open").mock_single_click(PointerEventButton::Left);
+        everything_of_a_recording_is_tried(&window);
+
+        assert_eq!(can_be_used(&window, "Open"), Some(false));
+        for label in CONTROLS_OF_A_RECORDING {
+            assert_eq!(can_be_used(&window, label), Some(false), "{label}");
+        }
+        assert_eq!(times_open_was_asked.get(), 0);
+        assert_eq!(commands.try_iter().collect::<Vec<_>>(), []);
+    }
+
+    #[test]
+    fn a_window_that_could_not_get_ready_says_why_and_no_control_can_be_used() {
+        let (window, commands, times_open_was_asked) = a_window_at(Stage::CouldNotGetReady);
+        window.set_why_it_could_not_get_ready("RoughCut needs 399 MB of free disk space".into());
+
+        the_one_labelled(&window, "RoughCut needs 399 MB of free disk space");
+        the_one_labelled(&window, "Open").mock_single_click(PointerEventButton::Left);
+        everything_of_a_recording_is_tried(&window);
+
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&window, "Getting ready").count(),
+            0
+        );
+        assert_eq!(times_open_was_asked.get(), 0);
+        assert_eq!(commands.try_iter().collect::<Vec<_>>(), []);
+    }
+
+    #[test]
+    fn with_nothing_open_the_window_says_how_to_open_a_recording_and_only_open_can_be_used() {
+        let (window, commands, times_open_was_asked) = a_window_at(Stage::Ready);
+
+        the_one_labelled(&window, "How to open a recording");
+        everything_of_a_recording_is_tried(&window);
+        the_one_labelled(&window, "Open").mock_single_click(PointerEventButton::Left);
+
+        assert_eq!(can_be_used(&window, "Open"), Some(true));
+        for label in CONTROLS_OF_A_RECORDING {
+            assert_eq!(can_be_used(&window, label), Some(false), "{label}");
+        }
+        assert_eq!(times_open_was_asked.get(), 1);
+        assert_eq!(commands.try_iter().collect::<Vec<_>>(), []);
+    }
+
+    #[test]
+    fn once_a_recording_is_open_its_controls_can_be_used_and_the_hint_is_gone() {
+        let (window, commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        window.set_a_recording_is_open(true);
+
+        the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
+
+        for label in CONTROLS_OF_A_RECORDING {
+            assert_eq!(can_be_used(&window, label), Some(true), "{label}");
+        }
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&window, "How to open a recording").count(),
+            0
+        );
+        assert!(matches!(
+            commands.try_iter().collect::<Vec<_>>().as_slice(),
+            [Command::Play { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_recording_that_is_still_loading_cannot_be_used_until_its_first_frame_is_shown() {
+        let (window, commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        window.set_a_recording_is_open(true);
+        window.set_the_first_frame_is_shown(false);
+
+        everything_of_a_recording_is_tried(&window);
+
+        for label in CONTROLS_OF_A_RECORDING {
+            assert_eq!(can_be_used(&window, label), Some(false), "{label}");
+        }
+        assert_eq!(commands.try_iter().collect::<Vec<_>>(), []);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&window, "How to open a recording").count(),
+            0
+        );
+
+        put_the_position_in(&window, Duration::ZERO, false);
+
+        for label in CONTROLS_OF_A_RECORDING {
+            assert_eq!(can_be_used(&window, label), Some(true), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_opened_is_told_in_the_window_and_what_was_open_stays_usable() {
+        let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        window.set_a_recording_is_open(true);
+
+        window.set_what_could_not_be_opened("notes.txt could not be opened.".into());
+
+        the_one_labelled(&window, "notes.txt could not be opened.");
+        assert_eq!(can_be_used(&window, "Play"), Some(true));
+        assert_eq!(can_be_used(&window, "Open"), Some(true));
+    }
+
+    #[test]
+    fn about_shows_the_version_and_what_is_built_in_and_back_returns_to_the_recording() {
+        let (window, commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        window.set_a_recording_is_open(true);
+        window.set_version("0.1.0".into());
+        let lines: slint::VecModel<slint::SharedString> =
+            ["FFmpeg 9.0.2", "  Licence: GPL-3.0-or-later"]
+                .into_iter()
+                .map(slint::SharedString::from)
+                .collect();
+        window.set_about_lines(slint::ModelRc::new(lines));
+
+        the_one_labelled(&window, "About").mock_single_click(PointerEventButton::Left);
+
+        the_one_labelled(&window, "RoughCut 0.1.0");
+        the_one_labelled(&window, "Versions, licences and sources");
+        assert_eq!(can_be_used(&window, "Play"), Some(false));
+        everything_of_a_recording_is_tried(&window);
+        assert_eq!(commands.try_iter().collect::<Vec<_>>(), []);
+
+        the_one_labelled(&window, "Back").mock_single_click(PointerEventButton::Left);
+
+        assert_eq!(can_be_used(&window, "Play"), Some(true));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&window, "RoughCut 0.1.0").count(),
+            0
+        );
+    }
+
     #[test]
     fn a_window_that_is_gone_tells_that_it_closes() {
         let window = window_without_a_screen();
         let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
         send_what_the_window_asks(&window, queue);
+        window.set_stage(Stage::Ready);
+        window.set_a_recording_is_open(true);
         the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
 
         drop(window);

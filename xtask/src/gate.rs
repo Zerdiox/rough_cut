@@ -18,11 +18,12 @@ const PROGRESS_WORDS: [&str; 11] = [
     "Fresh",
 ];
 const LINES_SHOWN_WHEN_FILTERING_LEFT_NOTHING: usize = 30;
-const LINT_EVERYTHING: [&str; 7] = [
+const LINT_EVERYTHING: [&str; 8] = [
     "clippy",
     "--workspace",
     "--all-targets",
-    "--all-features",
+    "--features",
+    "rc-platform/test-support,rc-player/test-support,rc-tools/test-support",
     "--",
     "-D",
     "warnings",
