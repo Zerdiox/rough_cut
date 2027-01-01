@@ -1,5 +1,5 @@
 use super::commands::property;
-use libmpv2::events::{Event, PropertyData};
+use rc_platform::mpv::{self, Event, PropertyData};
 use std::time::Duration;
 
 const YES: &str = "yes";
@@ -19,31 +19,31 @@ pub enum News {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
     ShutDown,
-    Reported(libmpv2::Error),
+    Reported(mpv::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Unread {
     #[error("{}", super::meaning(.0))]
-    Refused(libmpv2::Error),
+    Refused(mpv::Error),
     #[error("libmpv answered {0:?}, which is neither {YES} nor {NO}")]
     NeitherYesNorNo(String),
     #[error("libmpv answered {0} seconds, which is no time in a recording")]
     NoTime(f64),
 }
 
-pub fn told_by(event: Option<libmpv2::Result<Event<'_>>>) -> Result<Option<News>, Trouble> {
+pub fn told_by(event: Option<Result<Event, mpv::Error>>) -> Result<Option<News>, Trouble> {
     match event {
         None => Ok(None),
         Some(Ok(Event::Shutdown)) => Err(Trouble::ShutDown),
         Some(Err(reported)) => Err(Trouble::Reported(reported)),
         Some(Ok(Event::PlaybackRestart)) => Ok(Some(News::PlaybackRestarted)),
-        Some(Ok(Event::PropertyChange { name, change, .. })) => Ok(Some(changed(name, &change))),
+        Some(Ok(Event::PropertyChange { name, change })) => Ok(Some(changed(&name, &change))),
         Some(Ok(_)) => Ok(Some(News::Other)),
     }
 }
 
-fn changed(name: &str, change: &PropertyData<'_>) -> News {
+fn changed(name: &str, change: &PropertyData) -> News {
     let told = match (name, change) {
         (property::POSITION, PropertyData::Double(seconds)) => {
             time_of(*seconds).map(News::Position)
@@ -80,15 +80,14 @@ pub fn time_of(seconds: f64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::{News, Trouble, Unread, said, time_of, told_by, yes_or_no};
-    use libmpv2::events::{Event, PropertyData};
-    use libmpv2::{mpv_end_file_reason, mpv_error};
+    use rc_platform::mpv::{self, EndOfFile, code};
+    use rc_platform::mpv::{Event, PropertyData};
     use std::time::Duration;
 
-    fn told_by_a_change_of(name: &str, change: PropertyData<'_>) -> Result<Option<News>, Trouble> {
+    fn told_by_a_change_of(name: &str, change: PropertyData) -> Result<Option<News>, Trouble> {
         told_by(Some(Ok(Event::PropertyChange {
-            name,
+            name: name.to_owned(),
             change,
-            reply_userdata: 0,
         })))
     }
 
@@ -134,11 +133,11 @@ mod tests {
     #[test]
     fn pausing_and_playing_are_told_from_the_text_libmpv_gives() {
         assert_eq!(
-            told_by_a_change_of("pause", PropertyData::Str("yes")),
+            told_by_a_change_of("pause", PropertyData::Str("yes".to_owned())),
             Ok(Some(News::Paused(true)))
         );
         assert_eq!(
-            told_by_a_change_of("pause", PropertyData::Str("no")),
+            told_by_a_change_of("pause", PropertyData::Str("no".to_owned())),
             Ok(Some(News::Paused(false)))
         );
     }
@@ -146,11 +145,11 @@ mod tests {
     #[test]
     fn reaching_and_leaving_the_end_are_told_from_the_text_libmpv_gives() {
         assert_eq!(
-            told_by_a_change_of("eof-reached", PropertyData::Str("yes")),
+            told_by_a_change_of("eof-reached", PropertyData::Str("yes".to_owned())),
             Ok(Some(News::EndReached(true)))
         );
         assert_eq!(
-            told_by_a_change_of("eof-reached", PropertyData::Str("no")),
+            told_by_a_change_of("eof-reached", PropertyData::Str("no".to_owned())),
             Ok(Some(News::EndReached(false)))
         );
     }
@@ -163,11 +162,11 @@ mod tests {
                 Ok(Some(News::Other))
             );
             assert_eq!(
-                told_by_a_change_of(name, PropertyData::Str("maybe")),
+                told_by_a_change_of(name, PropertyData::Str("maybe".to_owned())),
                 Ok(Some(News::Other))
             );
             assert_eq!(
-                told_by_a_change_of(name, PropertyData::Flag(true)),
+                told_by_a_change_of(name, PropertyData::OfAnotherKind),
                 Ok(Some(News::Other))
             );
         }
@@ -228,7 +227,7 @@ mod tests {
             Ok(Some(News::Other))
         );
         assert_eq!(
-            told_by_a_change_of("time-pos", PropertyData::Str("12")),
+            told_by_a_change_of("time-pos", PropertyData::Str("12".to_owned())),
             Ok(Some(News::Other))
         );
     }
@@ -247,7 +246,7 @@ mod tests {
         assert_eq!(told_by(Some(Ok(Event::FileLoaded))), Ok(Some(News::Other)));
         assert_eq!(told_by(Some(Ok(Event::Seek))), Ok(Some(News::Other)));
         assert_eq!(
-            told_by(Some(Ok(Event::EndFile(mpv_end_file_reason::Eof)))),
+            told_by(Some(Ok(Event::EndFile(EndOfFile::ReachedItsEnd)))),
             Ok(Some(News::Other))
         );
     }
@@ -259,7 +258,7 @@ mod tests {
 
     #[test]
     fn an_event_that_carries_an_error_is_trouble_with_that_error() {
-        let loading_failed = libmpv2::Error::Raw(mpv_error::LoadingFailed);
+        let loading_failed = mpv::Error::Code(code::LOADING_FAILED);
 
         assert_eq!(
             told_by(Some(Err(loading_failed.clone()))),
@@ -292,7 +291,7 @@ mod tests {
     #[test]
     fn what_could_not_be_read_says_why_in_one_line() {
         assert_eq!(
-            Unread::Refused(libmpv2::Error::Raw(mpv_error::PropertyUnavailable)).to_string(),
+            Unread::Refused(mpv::Error::Code(code::PROPERTY_UNAVAILABLE)).to_string(),
             "libmpv error -10"
         );
         assert_eq!(

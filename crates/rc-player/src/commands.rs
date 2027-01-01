@@ -1,4 +1,4 @@
-use libmpv2::Format;
+use rc_platform::mpv::Format;
 use std::path::{Path, PathBuf};
 
 pub mod property {
@@ -116,7 +116,7 @@ mod tests {
     use super::{
         NameNotUtf8, Observation, ToLibmpv, observations_the_window_needs, to_load, to_quit,
     };
-    use libmpv2::Format;
+    use rc_platform::mpv::Format;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
@@ -229,12 +229,6 @@ mod tests {
             property: "eof-reached",
             told_as: Format::String,
         }));
-        assert!(
-            observed
-                .iter()
-                .all(|observation| !matches!(observation.told_as, Format::Flag | Format::Node)),
-            "{observed:?}"
-        );
         assert_eq!(observed.len(), 5);
     }
 

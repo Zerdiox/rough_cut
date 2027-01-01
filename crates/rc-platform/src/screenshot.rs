@@ -1,4 +1,4 @@
-use libmpv2::Mpv;
+use crate::mpv::Commands;
 use libmpv2_sys::{
     mpv_command_ret, mpv_format, mpv_format_MPV_FORMAT_BYTE_ARRAY, mpv_format_MPV_FORMAT_INT64,
     mpv_format_MPV_FORMAT_NODE_MAP, mpv_format_MPV_FORMAT_NONE, mpv_format_MPV_FORMAT_STRING,
@@ -64,7 +64,7 @@ impl Drop for AnswerFreedWhenDropped {
     }
 }
 
-pub fn of_the_picture_shown_now(player: &Mpv) -> Result<Screenshot, Error> {
+pub fn of_the_picture_shown_now(player: &Commands) -> Result<Screenshot, Error> {
     let mut command: Vec<*const c_char> = THE_PICTURE_WITHOUT_SUBTITLES_AS_RGBA
         .iter()
         .map(|word| word.as_ptr())
@@ -74,8 +74,7 @@ pub fn of_the_picture_shown_now(player: &Mpv) -> Result<Screenshot, Error> {
         u: mpv_node__bindgen_ty_1 { int64: 0 },
         format: mpv_format_MPV_FORMAT_NONE,
     };
-    let code =
-        unsafe { mpv_command_ret(player.ctx.as_ptr(), command.as_mut_ptr(), &raw mut answer) };
+    let code = unsafe { mpv_command_ret(player.handle(), command.as_mut_ptr(), &raw mut answer) };
     if code < 0 {
         return Err(Error::Refused { code });
     }

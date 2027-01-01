@@ -14,7 +14,7 @@ pub mod redraw;
 pub mod timing;
 pub mod volume;
 
-use libmpv2::{Mpv, mpv_error};
+use rc_platform::mpv::{self, Starting, code};
 use std::env;
 use std::ffi::OsStr;
 use std::io;
@@ -22,7 +22,6 @@ use std::path::{self, Path, PathBuf};
 
 const FOLDER_VARIABLE: &str = "ROUGHCUT_MPV";
 const LIBRARY_FILE: &str = "libmpv-2.dll";
-const VERSION_PROPERTY: &str = "mpv-version";
 const VIDEO_OUTPUT_OPTION: &str = "vo";
 const SOUND_OUTPUT_OPTION: &str = "ao";
 const NO_OUTPUT: &str = "null";
@@ -51,37 +50,36 @@ pub enum Error {
          folder that holds it"
     )]
     NotFoundByWindows { source: io::Error },
-    #[error("libmpv did not start: {0}")]
-    NotStarted(libmpv2::Error),
+    #[error("libmpv did not start: {}", meaning(.0))]
+    NotStarted(mpv::Error),
+    #[error(
+        "the libmpv that was loaded is {found:?}, and RoughCut is built for {:?} only",
+        mpv::PINNED_VERSION
+    )]
+    AnotherBuild { found: String },
     #[error("libmpv did not tell its version: {0}")]
-    VersionUnknown(libmpv2::Error),
+    VersionUnknown(mpv::Error),
     #[error("libmpv refused to start with {option}={value}: {}", meaning(.why))]
     OptionRefused {
         option: &'static str,
         value: String,
-        why: libmpv2::Error,
+        why: mpv::Error,
     },
     #[error(transparent)]
     NameNotUtf8(#[from] commands::NameNotUtf8),
     #[error("libmpv did not take the request to be told when {property} changes: {}", meaning(.why))]
     NotObserved {
         property: &'static str,
-        why: libmpv2::Error,
+        why: mpv::Error,
     },
     #[error(
         "libmpv did not take the request to load {}: {}",
         .recording.display(),
         meaning(.why)
     )]
-    LoadNotAsked {
-        recording: PathBuf,
-        why: libmpv2::Error,
-    },
+    LoadNotAsked { recording: PathBuf, why: mpv::Error },
     #[error("libmpv could not show {}: {}", .recording.display(), meaning(.why))]
-    RecordingRefused {
-        recording: PathBuf,
-        why: libmpv2::Error,
-    },
+    RecordingRefused { recording: PathBuf, why: mpv::Error },
     #[error("libmpv shut down without being asked to")]
     ShutDown,
     #[error(transparent)]
@@ -112,38 +110,36 @@ impl Library {
     }
 }
 
-pub fn binding_written_for() -> String {
-    format!(
-        "the libmpv2 crate is written for client API {}.{}",
-        libmpv2::MPV_CLIENT_API_MAJOR,
-        libmpv2::MPV_CLIENT_API_MINOR
-    )
-}
-
 pub fn version(library: &Library) -> Result<String, Error> {
     library.load()?;
-    let player = Mpv::with_initializer(|options| {
-        options.set_option(VIDEO_OUTPUT_OPTION, NO_OUTPUT)?;
-        options.set_option(SOUND_OUTPUT_OPTION, NO_OUTPUT)
-    })
-    .map_err(Error::NotStarted)?;
-    player
-        .get_property(VERSION_PROPERTY)
-        .map_err(Error::VersionUnknown)
+    let starting = Starting::new().map_err(Error::NotStarted)?;
+    for output in [VIDEO_OUTPUT_OPTION, SOUND_OUTPUT_OPTION] {
+        starting
+            .set_option(output, NO_OUTPUT)
+            .map_err(Error::NotStarted)?;
+    }
+    let (commands, _events) = starting
+        .started_whatever_build_it_is()
+        .map_err(Error::NotStarted)?;
+    commands.version().map_err(Error::VersionUnknown)
 }
 
-pub fn meaning(error: &libmpv2::Error) -> String {
-    let libmpv2::Error::Raw(code) = error else {
-        return format!("{error:?}");
+pub fn version_roughcut_is_built_for() -> &'static str {
+    mpv::PINNED_VERSION
+}
+
+pub fn meaning(error: &mpv::Error) -> String {
+    let mpv::Error::Code(code) = error else {
+        return error.to_string();
     };
     let in_words = match *code {
-        mpv_error::LoadingFailed => "loading failed",
-        mpv_error::NothingToPlay => "there is no picture or sound in it to play",
-        mpv_error::UnknownFormat => "its format is not recognised",
-        mpv_error::OptionNotFound => "this build of libmpv has no such option",
-        mpv_error::OptionFormat | mpv_error::OptionError => "the value was not taken",
-        mpv_error::VoInitFailed => "the video output could not be started",
-        mpv_error::AoInitFailed => "the sound output could not be started",
+        code::LOADING_FAILED => "loading failed",
+        code::NOTHING_TO_PLAY => "there is no picture or sound in it to play",
+        code::UNKNOWN_FORMAT => "its format is not recognised",
+        code::OPTION_NOT_FOUND => "this build of libmpv has no such option",
+        code::OPTION_FORMAT | code::OPTION_ERROR => "the value was not taken",
+        code::VO_INIT_FAILED => "the video output could not be started",
+        code::AO_INIT_FAILED => "the sound output could not be started",
         _ => return format!("libmpv error {code}"),
     };
     format!("{in_words} (libmpv error {code})")
@@ -159,36 +155,36 @@ fn file_in(folder: &Path) -> Result<PathBuf, Error> {
 #[cfg(test)]
 mod tests {
     use super::{Error, Library, file_in, meaning, version};
-    use libmpv2::mpv_error;
+    use rc_platform::mpv::{self, code};
     use std::env;
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
     #[test]
     fn the_errors_a_start_or_a_load_can_meet_are_told_in_words_with_their_number() {
-        let told = |code| meaning(&libmpv2::Error::Raw(code));
+        let told = |code| meaning(&mpv::Error::Code(code));
         assert_eq!(
-            told(mpv_error::LoadingFailed),
+            told(code::LOADING_FAILED),
             "loading failed (libmpv error -13)"
         );
         assert_eq!(
-            told(mpv_error::NothingToPlay),
+            told(code::NOTHING_TO_PLAY),
             "there is no picture or sound in it to play (libmpv error -16)"
         );
         assert_eq!(
-            told(mpv_error::UnknownFormat),
+            told(code::UNKNOWN_FORMAT),
             "its format is not recognised (libmpv error -17)"
         );
         assert_eq!(
-            told(mpv_error::OptionNotFound),
+            told(code::OPTION_NOT_FOUND),
             "this build of libmpv has no such option (libmpv error -5)"
         );
         assert_eq!(
-            told(mpv_error::OptionError),
+            told(code::OPTION_ERROR),
             "the value was not taken (libmpv error -7)"
         );
         assert_eq!(
-            told(mpv_error::VoInitFailed),
+            told(code::VO_INIT_FAILED),
             "the video output could not be started (libmpv error -15)"
         );
     }
@@ -196,11 +192,14 @@ mod tests {
     #[test]
     fn any_other_error_of_libmpv_is_told_by_its_number_or_its_kind() {
         assert_eq!(
-            meaning(&libmpv2::Error::Raw(mpv_error::Generic)),
+            meaning(&mpv::Error::Code(code::GENERIC)),
             "libmpv error -20"
         );
-        assert_eq!(meaning(&libmpv2::Error::Null), "Null");
-        assert_eq!(meaning(&libmpv2::Error::InvalidUtf8), "InvalidUtf8");
+        assert_eq!(meaning(&mpv::Error::NoPlayer), "libmpv gave no player");
+        assert_eq!(
+            meaning(&mpv::Error::AnswerNotUtf8),
+            "libmpv answered in text that is not UTF-8"
+        );
     }
 
     #[test]

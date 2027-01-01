@@ -39,7 +39,7 @@ fn summary_line(drawn: &Drawn, told_at_the_end: ToldAtTheEnd) -> String {
 }
 
 pub fn run(arguments: Arguments) -> Result<(), Error> {
-    let player_told_to_quit_after_the_window_is_gone =
+    let (player_told_to_quit_after_the_window_is_gone, controls) =
         Player::start(&Library::from_environment(), arguments.volume)?;
     let player = &player_told_to_quit_after_the_window_is_gone;
     BackendSelector::new()
@@ -54,13 +54,12 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     draw_the_picture_as_the_window_is_drawn(&window, picture)?;
     let commands = command_stream(&window);
     let presenter = window.as_weak();
-    let controls = player.controls_for_the_coordinator();
     let coordinator = thread::Builder::new()
         .name("coordinator".into())
         .spawn(move || {
             let coordinated = coordinate(
                 arguments,
-                controls,
+                &controls,
                 &picture_can_be_drawn,
                 &commands,
                 &presenter,
@@ -102,7 +101,7 @@ fn draw_the_picture_as_the_window_is_drawn(
 
 fn coordinate(
     arguments: Arguments,
-    controls: Controls,
+    controls: &Controls,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
     commands: &Receiver<Command>,
     presenter: &slint::Weak<MainWindow>,
@@ -127,7 +126,7 @@ fn coordinate(
 
 fn play(
     arguments: Arguments,
-    controls: Controls,
+    controls: &Controls,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
     commands: &Receiver<Command>,
     presenter: &slint::Weak<MainWindow>,
@@ -151,7 +150,7 @@ fn play(
         );
     }
     let ran = coordinator::run(
-        &controls,
+        controls,
         source.recording(),
         source.timeline(),
         Marks::default(),

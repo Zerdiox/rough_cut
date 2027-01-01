@@ -8,6 +8,7 @@ use crate::asked::{Command, Sought};
 use crate::clips::{Clip, Marker, Marks};
 use crate::ended::{Closing, Stopped};
 use crate::timing::Timeline;
+use rc_platform::mpv;
 use std::fmt;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -22,7 +23,7 @@ const FIRST_FRAME: u64 = 0;
 const NOT_KNOWN: &str = "unknown";
 
 pub trait Libmpv {
-    fn send(&self, instruction: &ToLibmpv) -> libmpv2::Result<()>;
+    fn send(&self, instruction: &ToLibmpv) -> Result<(), mpv::Error>;
     fn news_within(&self, wait: Duration) -> Result<Option<News>, Trouble>;
     fn is_seeking(&self) -> Result<bool, Unread>;
     fn position(&self) -> Result<Duration, Unread>;
@@ -528,7 +529,7 @@ mod tests {
     use crate::picture;
     use crate::timing::FrameRate;
     use crate::timing::Timeline;
-    use libmpv2::{Format, mpv_error};
+    use rc_platform::mpv::{self, Format, code};
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -619,10 +620,10 @@ mod tests {
     }
 
     impl Libmpv for ScriptedLibmpv {
-        fn send(&self, instruction: &ToLibmpv) -> libmpv2::Result<()> {
+        fn send(&self, instruction: &ToLibmpv) -> Result<(), mpv::Error> {
             if let ToLibmpv::NumberTheNewestSeek(number) = instruction {
                 if self.refuses_to_number_seeks.get() {
-                    return Err(libmpv2::Error::Raw(mpv_error::PropertyError));
+                    return Err(mpv::Error::Code(code::PROPERTY_ERROR));
                 }
                 self.seeks_numbered.borrow_mut().push(*number);
                 return Ok(());
@@ -634,7 +635,7 @@ mod tests {
                 ToLibmpv::Pause(_) | ToLibmpv::NumberTheNewestSeek(_) => false,
             };
             if refused {
-                Err(libmpv2::Error::Raw(mpv_error::Command))
+                Err(mpv::Error::Code(code::COMMAND))
             } else {
                 Ok(())
             }
@@ -1807,8 +1808,8 @@ mod tests {
         libmpv_begins_the_newest_seek(&mut coordinator, &libmpv);
         seen_since_last_asked(&seen);
         *libmpv.seeking.borrow_mut() = Ok(false);
-        *libmpv.position.borrow_mut() = Err(Unread::Refused(libmpv2::Error::Raw(
-            mpv_error::PropertyUnavailable,
+        *libmpv.position.borrow_mut() = Err(Unread::Refused(mpv::Error::Code(
+            code::PROPERTY_UNAVAILABLE,
         )));
 
         coordinator.hear(News::PlaybackRestarted).unwrap();
@@ -2205,7 +2206,7 @@ mod tests {
                 &outcome.ended,
                 Err(Stopped::Playback(Error::NotObserved {
                     property: "time-pos",
-                    why: libmpv2::Error::Raw(mpv_error::Command)
+                    why: mpv::Error::Code(code::COMMAND)
                 }))
             ),
             "{:?}",
@@ -2224,7 +2225,7 @@ mod tests {
         assert!(
             matches!(
                 &outcome.ended,
-                Err(Stopped::Playback(Error::LoadNotAsked { recording, why: libmpv2::Error::Raw(mpv_error::Command) }))
+                Err(Stopped::Playback(Error::LoadNotAsked { recording, why: mpv::Error::Code(code::COMMAND) }))
                     if recording == Path::new(RECORDING)
             ),
             "{:?}",
@@ -2236,9 +2237,7 @@ mod tests {
     fn a_recording_libmpv_cannot_show_is_reported_with_its_name_and_the_reason() {
         let libmpv = ScriptedLibmpv::with_news([
             Ok(News::Other),
-            Err(Trouble::Reported(libmpv2::Error::Raw(
-                mpv_error::LoadingFailed,
-            ))),
+            Err(Trouble::Reported(mpv::Error::Code(code::LOADING_FAILED))),
         ]);
         let (_window, commands) = mpsc::sync_channel(1);
 
@@ -2247,7 +2246,7 @@ mod tests {
         assert!(
             matches!(
                 &outcome.ended,
-                Err(Stopped::Playback(Error::RecordingRefused { recording, why: libmpv2::Error::Raw(mpv_error::LoadingFailed) }))
+                Err(Stopped::Playback(Error::RecordingRefused { recording, why: mpv::Error::Code(code::LOADING_FAILED) }))
                     if recording == Path::new(RECORDING)
             ),
             "{:?}",
@@ -2331,8 +2330,8 @@ mod tests {
     #[test]
     fn a_volume_libmpv_does_not_tell_and_frames_dropped_it_never_told_are_not_known() {
         let libmpv = ScriptedLibmpv::at_the_beginning();
-        *libmpv.volume.borrow_mut() = Err(Unread::Refused(libmpv2::Error::Raw(
-            mpv_error::PropertyUnavailable,
+        *libmpv.volume.borrow_mut() = Err(Unread::Refused(mpv::Error::Code(
+            code::PROPERTY_UNAVAILABLE,
         )));
 
         let outcome = run_until_it_ends(Staging::of_a_window_that_closed_at_once(libmpv));

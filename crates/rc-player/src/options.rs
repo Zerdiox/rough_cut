@@ -1,5 +1,5 @@
 use crate::volume::Volume;
-use libmpv2::mpv_error;
+use rc_platform::mpv::{self, code};
 
 const FULL_VOLUME_OF_LIBMPV: f32 = 100.0;
 const YES: &str = "yes";
@@ -84,12 +84,12 @@ pub fn at_start_without_a_window(volume: Volume) -> Vec<StartOption> {
 
 pub fn set_all(
     options: &[StartOption],
-    mut set: impl FnMut(&str, &str) -> libmpv2::Result<()>,
-) -> Result<(), (Refused, libmpv2::Error)> {
+    mut set: impl FnMut(&str, &str) -> Result<(), mpv::Error>,
+) -> Result<(), (Refused, mpv::Error)> {
     for option in options {
         match set(option.name, &option.value) {
             Ok(()) => {}
-            Err(libmpv2::Error::Raw(mpv_error::OptionNotFound))
+            Err(mpv::Error::Code(code::OPTION_NOT_FOUND))
                 if option.needed == Needed::WhenTheBuildHasIt => {}
             Err(why) => {
                 let refused = Refused {
@@ -107,7 +107,7 @@ pub fn set_all(
 mod tests {
     use super::{Needed, Refused, StartOption, at_start, at_start_without_a_window, set_all};
     use crate::volume::Volume;
-    use libmpv2::mpv_error;
+    use rc_platform::mpv::{self, code};
 
     fn names_and_values(options: &[StartOption]) -> Vec<(&str, &str)> {
         options
@@ -124,10 +124,10 @@ mod tests {
             .value
     }
 
-    fn the_build_lacks(missing: &'static str) -> impl FnMut(&str, &str) -> libmpv2::Result<()> {
+    fn the_build_lacks(missing: &'static str) -> impl FnMut(&str, &str) -> Result<(), mpv::Error> {
         move |name, _value| {
             if name == missing {
-                Err(libmpv2::Error::Raw(mpv_error::OptionNotFound))
+                Err(mpv::Error::Code(code::OPTION_NOT_FOUND))
             } else {
                 Ok(())
             }
@@ -258,7 +258,7 @@ mod tests {
                     option: "ytdl",
                     value: "no".to_owned(),
                 },
-                libmpv2::Error::Raw(mpv_error::OptionNotFound)
+                mpv::Error::Code(code::OPTION_NOT_FOUND)
             ))
         );
         assert_eq!(asked, ["config", "load-scripts", "ytdl"]);
@@ -270,7 +270,7 @@ mod tests {
 
         let done = set_all(&options, |name, _value| {
             if name == "osc" {
-                Err(libmpv2::Error::Raw(mpv_error::OptionFormat))
+                Err(mpv::Error::Code(code::OPTION_FORMAT))
             } else {
                 Ok(())
             }
@@ -283,7 +283,7 @@ mod tests {
                     option: "osc",
                     value: "no".to_owned(),
                 },
-                libmpv2::Error::Raw(mpv_error::OptionFormat)
+                mpv::Error::Code(code::OPTION_FORMAT)
             ))
         );
     }

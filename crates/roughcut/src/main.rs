@@ -45,6 +45,9 @@ fn told(done: Result<(), impl Display>) -> ExitCode {
 
 fn print_the_version_of_libmpv() -> Result<(), mpv::Error> {
     println!("{}", mpv::version(&Library::from_environment())?);
-    println!("{}", mpv::binding_written_for());
+    println!(
+        "RoughCut is built for {}",
+        mpv::version_roughcut_is_built_for()
+    );
     Ok(())
 }

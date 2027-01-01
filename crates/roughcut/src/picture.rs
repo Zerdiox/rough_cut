@@ -1,5 +1,5 @@
 use crate::ui::MainWindow;
-use libmpv2::render::{FBO, RenderContext};
+use rc_platform::mpv::RenderContext;
 use rc_platform::opengl::{Canvas, ContextSlintMadeCurrent, Size, Worked};
 use rc_player::meaning;
 use rc_player::picture::{Drawn, Error, Pass, a_new_frame_is_among};
@@ -12,16 +12,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 
 const TOP_OF_THE_PICTURE_IN_THE_FIRST_ROW_OF_THE_TEXTURE: bool = false;
-const _: () = assert!(
-    mem::offset_of!(FBO, fbo) == 0
-        && mem::offset_of!(FBO, width) == 4
-        && mem::offset_of!(FBO, height) == 8,
-    "libmpv2 hands its FBO to libmpv as it lies in memory, and libmpv reads the framebuffer, \
-     the width and the height from it in this order"
-);
-
 struct Drawing {
-    libmpv: RenderContext<'static>,
+    libmpv: RenderContext,
     canvas: Canvas,
     image_is_in_the_window: bool,
     libmpv_drew_in_this_pass: bool,
@@ -94,7 +86,7 @@ impl Picture {
                 return Err(Error::NoRenderContext(unmade));
             }
         };
-        libmpv.set_update_callback(asking_for_a_redraw_and_calling_nothing_of_libmpv(
+        libmpv.call_back(asking_for_a_redraw_and_calling_nothing_of_libmpv(
             Arc::clone(&self.redraws),
             self.window.clone(),
         ));
@@ -116,16 +108,7 @@ impl Picture {
         );
         let libmpv_called_back_since_the_last_render =
             self.redraws.libmpv_called_back_since_the_last_render();
-        let libmpv_has_a_new_frame = match drawing.libmpv.update() {
-            Ok(news) => a_new_frame_is_among(news),
-            Err(untold) => {
-                self.drawn.trouble(format!(
-                    "libmpv did not tell whether it has a new frame: {}",
-                    meaning(&untold)
-                ));
-                false
-            }
-        };
+        let libmpv_has_a_new_frame = a_new_frame_is_among(drawing.libmpv.update());
         let pass = Pass::planned(
             drawing.canvas.size(),
             drawing.image_is_in_the_window,
@@ -144,12 +127,9 @@ impl Picture {
                 .canvas
                 .while_opengl_is_as_libmpv_expects(current, |target| {
                     self.redraws.a_render_begins();
-                    drawing.libmpv.render::<()>(
-                        target.framebuffer,
-                        target.width,
-                        target.height,
-                        TOP_OF_THE_PICTURE_IN_THE_FIRST_ROW_OF_THE_TEXTURE,
-                    )
+                    drawing
+                        .libmpv
+                        .render(&target, TOP_OF_THE_PICTURE_IN_THE_FIRST_ROW_OF_THE_TEXTURE)
                 });
             drawing.libmpv_drew_in_this_pass = true;
             self.drawn
@@ -182,17 +162,15 @@ impl Picture {
     }
 
     fn tear_down(&mut self, current: &ContextSlintMadeCurrent<'_>) {
-        let Some(Drawing {
-            mut libmpv, canvas, ..
-        }) = self.drawing.take()
-        else {
+        let Some(Drawing { libmpv, canvas, .. }) = self.drawing.take() else {
             return;
         };
         if let Some(window) = self.window.upgrade() {
             window.set_frame(Image::default());
         }
-        libmpv.set_update_callback(|| {});
-        let freed = canvas.while_opengl_is_as_libmpv_expects(current, move |_target| drop(libmpv));
+        let freed = canvas.while_opengl_is_as_libmpv_expects(current, move |_target| {
+            libmpv.free_while_the_windows_context_is_current();
+        });
         self.drawn.libmpv_lost_its_render_context();
         self.tell_of_opengl_errors(&freed, "freed its render context");
         canvas.delete_once_its_image_is_out_of_the_window(current);

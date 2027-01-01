@@ -1,4 +1,4 @@
-use libmpv2::render::mpv_render_update;
+use rc_platform::mpv;
 use rc_platform::opengl::{self, Size};
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -12,7 +12,7 @@ pub enum Error {
     #[error(transparent)]
     Canvas(#[from] opengl::Error),
     #[error("libmpv made no render context: {}", super::meaning(.0))]
-    NoRenderContext(libmpv2::Error),
+    NoRenderContext(mpv::Error),
 }
 
 #[derive(Debug, Default)]
@@ -152,8 +152,8 @@ impl Pass {
     }
 }
 
-pub fn a_new_frame_is_among(news: u32) -> bool {
-    news & mpv_render_update::Frame != 0
+pub fn a_new_frame_is_among(news: u64) -> bool {
+    news & mpv::A_NEW_FRAME_WAITS != 0
 }
 
 #[cfg(test)]

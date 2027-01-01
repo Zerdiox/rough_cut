@@ -1,17 +1,15 @@
 use crate::source::Source;
-use libmpv2::events::{Event, PropertyData};
-use libmpv2::{Format, Mpv};
+use rc_platform::mpv::{self, Commands, Event, Events, Format, PropertyData};
 use rc_player::Library;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Marks};
-use rc_player::coordinator::{self, Libmpv, ViewUpdate};
+use rc_player::coordinator::{self, ViewUpdate};
 use rc_player::counted::Counted;
-use rc_player::player::{Controls, Player};
+use rc_player::player::{Looks, Player};
 use rc_player::timing::Timeline;
 use rc_player::volume::Volume;
 use rc_tools::ffmpeg::PictureSize;
 use rc_tools::sample::{self, Asked};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +19,6 @@ const COMMANDS_WAITING_AT_MOST: usize = 64;
 const LONGEST_WAIT_FOR_LIBMPV: Duration = Duration::from_secs(20);
 const TIME_BETWEEN_LOOKS_AT_A_SEEK_ON_ITS_WAY: Duration = Duration::from_millis(1);
 const TURNS_ASKED_OF_THE_PLAYLOOP: &str = "user-data/roughcut-turns-asked-of-the-playloop";
-const TOLD_WITHOUT_A_NUMBER_OF_OUR_OWN: u64 = 0;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shown {
@@ -36,25 +33,23 @@ impl Shown {
 }
 
 struct PlayloopOfLibmpv {
-    listener: Arc<Mpv>,
+    asked_through: Commands,
+    told_through: Events,
     turns_asked: i64,
 }
 
 impl PlayloopOfLibmpv {
-    fn of(controls: Controls) -> Self {
-        let listener = within("giving another listener", move || {
-            let listener = controls.another_listener()?;
-            listener.set_property(TURNS_ASKED_OF_THE_PLAYLOOP, 0_i64)?;
-            listener.observe_property(
-                TURNS_ASKED_OF_THE_PLAYLOOP,
-                Format::Int64,
-                TOLD_WITHOUT_A_NUMBER_OF_OUR_OWN,
-            )?;
-            Ok::<Mpv, libmpv2::Error>(listener)
+    fn of(looks: Looks) -> Self {
+        let (asked_through, told_through) = within("giving another listener", move || {
+            let (asked_through, told_through) = looks.another_listener()?;
+            asked_through.set_whole_number(TURNS_ASKED_OF_THE_PLAYLOOP, 0)?;
+            asked_through.observe(TURNS_ASKED_OF_THE_PLAYLOOP, Format::Int64)?;
+            Ok::<_, mpv::Error>((asked_through, told_through))
         })
         .unwrap_or_else(|refused| panic!("libmpv gave no other listener: {refused}"));
         Self {
-            listener: Arc::new(listener),
+            asked_through,
+            told_through,
             turns_asked: 0,
         }
     }
@@ -62,9 +57,9 @@ impl PlayloopOfLibmpv {
     fn wait_until_what_was_queued_before_now_has_begun(&mut self, waited_until: Instant) {
         self.turns_asked += 1;
         let asked = self.turns_asked;
-        let listener = Arc::clone(&self.listener);
+        let asked_through = self.asked_through.clone();
         within("counting a turn of its playloop", move || {
-            listener.set_property(TURNS_ASKED_OF_THE_PLAYLOOP, asked)
+            asked_through.set_whole_number(TURNS_ASKED_OF_THE_PLAYLOOP, asked)
         })
         .unwrap_or_else(|refused| panic!("libmpv did not count a turn: {refused}"));
         loop {
@@ -73,12 +68,11 @@ impl PlayloopOfLibmpv {
                 !left.is_zero(),
                 "libmpv did not tell within 20 s that its playloop took turn {asked}"
             );
-            match self.listener.wait_event(left.as_secs_f64()) {
+            match self.told_through.wait(left) {
                 Some(Ok(Event::PropertyChange {
-                    name: TURNS_ASKED_OF_THE_PLAYLOOP,
+                    name,
                     change: PropertyData::Int64(told),
-                    ..
-                })) if told == asked => return,
+                })) if name == TURNS_ASKED_OF_THE_PLAYLOOP && told == asked => return,
                 Some(Err(reported)) => panic!("libmpv reported to the other listener: {reported}"),
                 Some(Ok(_)) | None => {}
             }
@@ -122,11 +116,11 @@ impl Windowless {
     pub fn on_the_numbered_clip() -> Self {
         let source = Source::open(sample::numbered_frames_clip())
             .expect("the numbered clip could not be probed, which needs FFmpeg");
-        let player = within("starting", || {
+        let (player, controls) = within("starting", || {
             Player::start_without_a_window(&Library::from_environment(), Volume::SILENT)
         })
         .unwrap_or_else(|unstarted| panic!("this test needs libmpv: {unstarted}"));
-        let controls = player.controls_for_the_coordinator();
+        let looks = player.looks_for_tests();
         let timeline = source.timeline();
         let marks = Marks::made_up_for(source.length());
         let end_of_the_draggable_clip = marks.clips()[CLIP_WITH_THE_DRAGGABLE_END].end;
@@ -158,7 +152,7 @@ impl Windowless {
             ask: Some(ask),
             shown,
             ended: Some(ended),
-            playloop: PlayloopOfLibmpv::of(controls),
+            playloop: PlayloopOfLibmpv::of(looks),
             timeline,
             end_of_the_draggable_clip,
             label: None,
@@ -250,14 +244,14 @@ impl Windowless {
         ended.counted
     }
 
-    fn controls(&self) -> Controls {
+    fn looks(&self) -> Looks {
         self.player_told_to_quit_once_its_coordinator_ended
-            .controls_for_the_coordinator()
+            .looks_for_tests()
     }
 
     fn number_in_the_picture(&self) -> Option<u64> {
-        let controls = self.controls();
-        let screenshot = within("giving its picture", move || controls.screenshot())
+        let looks = self.looks();
+        let screenshot = within("giving its picture", move || looks.screenshot())
             .unwrap_or_else(|unread| panic!("{unread}"));
         let picture = PictureSize::new(screenshot.width, screenshot.height)
             .expect("libmpv gave a picture without pixels");
@@ -326,8 +320,8 @@ impl Windowless {
     }
 
     fn libmpv_seeks(&self) -> bool {
-        let controls = self.controls();
-        within("telling whether it seeks", move || controls.is_seeking())
+        let looks = self.looks();
+        within("telling whether it seeks", move || looks.is_seeking())
             .unwrap_or_else(|unread| panic!("libmpv did not tell whether it seeks: {unread}"))
     }
 

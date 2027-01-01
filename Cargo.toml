@@ -17,7 +17,6 @@ rc-tools = { path = "crates/rc-tools" }
 anyhow = "1.0.104"
 glow = "0.18.0"
 i-slint-backend-testing = "=1.19.1"
-libmpv2 = "7.0.1"
 libmpv2-sys = "4.0.1"
 proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
 serde = { version = "1.0.230", features = ["derive"] }

@@ -10,7 +10,6 @@ publish.workspace = true
 test-support = ["rc-platform/test-support"]
 
 [dependencies]
-libmpv2.workspace = true
 rc-platform.workspace = true
 thiserror.workspace = true
 
