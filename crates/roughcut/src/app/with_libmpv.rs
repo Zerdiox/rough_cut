@@ -7,6 +7,7 @@ use crate::arguments::Arguments;
 use crate::picture::Picture;
 use crate::source::Source;
 use crate::ui::MainWindow;
+use rc_platform::opengl;
 use rc_player::asked::Command;
 use rc_player::clips::Marks;
 use rc_player::coordinator::{self, ReadBack, ViewUpdate};
@@ -15,7 +16,7 @@ use rc_player::ended::Stopped;
 use rc_player::picture::{self, Drawn};
 use rc_player::player::{Controls, Player};
 use rc_player::{self as mpv, Library};
-use slint::{BackendSelector, ComponentHandle, SetRenderingNotifierError};
+use slint::{BackendSelector, ComponentHandle};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -51,7 +52,7 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     let drawn = Rc::new(Drawn::default());
     let (picture, picture_can_be_drawn) =
         Picture::in_the_viewer_of(&window, player.renders_for_the_window(), Rc::clone(&drawn));
-    draw_the_picture_as_the_window_is_drawn(&window, picture)?;
+    opengl::draw_with_the_window(window.window(), picture)?;
     let commands = command_stream(&window);
     let presenter = window.as_weak();
     let coordinator = thread::Builder::new()
@@ -86,17 +87,6 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     first_failure(shown.ran, coordinated.played, shown.hidden, |later| {
         eprintln!("also failed: {later}");
     })
-}
-
-fn draw_the_picture_as_the_window_is_drawn(
-    window: &MainWindow,
-    mut picture: Picture,
-) -> Result<(), SetRenderingNotifierError> {
-    window
-        .window()
-        .set_rendering_notifier(move |state, graphics| {
-            picture.rendering_reached(&state, graphics);
-        })
 }
 
 fn coordinate(

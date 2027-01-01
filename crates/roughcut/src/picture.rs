@@ -1,11 +1,11 @@
 use crate::ui::MainWindow;
 use rc_platform::mpv::RenderContext;
-use rc_platform::opengl::{Canvas, ContextSlintMadeCurrent, Size, Worked};
+use rc_platform::opengl::{Canvas, ContextSlintMadeCurrent, DrawnWithTheWindow, Size, Worked};
 use rc_player::meaning;
 use rc_player::picture::{Drawn, Error, Pass, a_new_frame_is_among};
 use rc_player::player::Renders;
 use rc_player::redraw::RedrawRequests;
-use slint::{ComponentHandle, GraphicsAPI, Image, RenderingState};
+use slint::{ComponentHandle, Image};
 use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -44,17 +44,6 @@ impl Picture {
             drawing: None,
         };
         (picture, told)
-    }
-
-    pub fn rendering_reached(&mut self, state: &RenderingState, graphics: &GraphicsAPI<'_>) {
-        let current = ContextSlintMadeCurrent::for_this_call_of_the_rendering_notifier(graphics);
-        match (state, current) {
-            (RenderingState::RenderingSetup, current) => self.set_up(current.as_ref()),
-            (RenderingState::BeforeRendering, Some(current)) => self.draw(&current),
-            (RenderingState::AfterRendering, _) => self.report_the_swap(),
-            (RenderingState::RenderingTeardown, Some(current)) => self.tear_down(&current),
-            _ => {}
-        }
     }
 
     fn set_up(&mut self, current: Option<&ContextSlintMadeCurrent<'_>>) {
@@ -186,12 +175,30 @@ impl Picture {
     }
 }
 
+impl DrawnWithTheWindow for Picture {
+    fn rendering_was_set_up(&mut self, current: Option<&ContextSlintMadeCurrent<'_>>) {
+        self.set_up(current);
+    }
+
+    fn the_window_is_about_to_be_drawn(&mut self, current: &ContextSlintMadeCurrent<'_>) {
+        self.draw(current);
+    }
+
+    fn the_window_was_drawn(&mut self) {
+        self.report_the_swap();
+    }
+
+    fn rendering_is_torn_down(&mut self, current: &ContextSlintMadeCurrent<'_>) {
+        self.tear_down(current);
+    }
+}
+
 impl Drop for Picture {
     fn drop(&mut self) {
         if self.drawing.is_some() {
             eprintln!(
                 "the window went without tearing its rendering down, so libmpv's render context \
-                 is freed without the window's OpenGL context"
+                 is left unfreed and calls nothing back"
             );
         }
     }

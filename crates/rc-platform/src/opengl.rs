@@ -1,5 +1,8 @@
 use glow::HasContext;
-use slint::{BorrowedOpenGLTextureBuilder, BorrowedOpenGLTextureOrigin, GraphicsAPI, Image};
+use slint::{
+    BorrowedOpenGLTextureBuilder, BorrowedOpenGLTextureOrigin, GraphicsAPI, Image, RenderingState,
+    SetRenderingNotifierError, Window,
+};
 use std::ffi::{CStr, c_void};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -47,12 +50,41 @@ pub enum Error {
     },
 }
 
+pub trait DrawnWithTheWindow {
+    fn rendering_was_set_up(&mut self, current: Option<&ContextSlintMadeCurrent<'_>>);
+    fn the_window_is_about_to_be_drawn(&mut self, current: &ContextSlintMadeCurrent<'_>);
+    fn the_window_was_drawn(&mut self);
+    fn rendering_is_torn_down(&mut self, current: &ContextSlintMadeCurrent<'_>);
+}
+
+pub fn draw_with_the_window(
+    window: &Window,
+    mut drawn: impl DrawnWithTheWindow + 'static,
+) -> Result<(), SetRenderingNotifierError> {
+    window.set_rendering_notifier(move |state, graphics| {
+        let current = ContextSlintMadeCurrent::for_this_call_of_the_rendering_notifier(graphics);
+        match (state, current) {
+            (RenderingState::RenderingSetup, current) => {
+                drawn.rendering_was_set_up(current.as_ref());
+            }
+            (RenderingState::BeforeRendering, Some(current)) => {
+                drawn.the_window_is_about_to_be_drawn(&current);
+            }
+            (RenderingState::AfterRendering, _) => drawn.the_window_was_drawn(),
+            (RenderingState::RenderingTeardown, Some(current)) => {
+                drawn.rendering_is_torn_down(&current);
+            }
+            _ => {}
+        }
+    })
+}
+
 pub struct ContextSlintMadeCurrent<'a> {
     address_of: AddressOf<'a>,
 }
 
 impl<'a> ContextSlintMadeCurrent<'a> {
-    pub fn for_this_call_of_the_rendering_notifier(graphics: &GraphicsAPI<'a>) -> Option<Self> {
+    fn for_this_call_of_the_rendering_notifier(graphics: &GraphicsAPI<'a>) -> Option<Self> {
         match graphics {
             GraphicsAPI::NativeOpenGL { get_proc_address } => Some(Self {
                 address_of: *get_proc_address,

@@ -1,6 +1,7 @@
 use crate::opengl::{AddressOf, Canvas, ContextSlintMadeCurrent, Target, Worked};
 use libmpv2_sys as sys;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::mem;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::time::Duration;
@@ -504,13 +505,25 @@ impl<L: RenderCalls> InOrder<L> {
 
 impl<L: RenderCalls> Drop for InOrder<L> {
     fn drop(&mut self) {
-        self.free();
+        if !self.freed {
+            self.call_nothing_back();
+        }
     }
 }
 
 pub struct RenderContext {
     in_order: InOrder<OfLibmpv>,
-    player_kept_until_this_is_freed: Commands,
+    player_that_may_only_go_once_this_is_freed: Option<Commands>,
+}
+
+impl Drop for RenderContext {
+    fn drop(&mut self) {
+        if let Some(player_of_a_render_context_never_freed) =
+            self.player_that_may_only_go_once_this_is_freed.take()
+        {
+            mem::forget(player_of_a_render_context_never_freed);
+        }
+    }
 }
 
 unsafe extern "C" fn address_libmpv_asks_for_while_its_render_context_is_made(
@@ -564,7 +577,7 @@ impl RenderContext {
             let made = NonNull::new(made).ok_or(Error::NoRenderContext)?;
             Ok(Self {
                 in_order: InOrder::new(OfLibmpv(made)),
-                player_kept_until_this_is_freed: player.clone(),
+                player_that_may_only_go_once_this_is_freed: Some(player.clone()),
             })
         })
     }
@@ -587,12 +600,7 @@ impl RenderContext {
 
     pub fn free_while_the_windows_context_is_current(mut self) {
         self.in_order.free();
-        let Self {
-            in_order,
-            player_kept_until_this_is_freed,
-        } = self;
-        drop(in_order);
-        drop(player_kept_until_this_is_freed);
+        drop(self.player_that_may_only_go_once_this_is_freed.take());
     }
 }
 
@@ -773,6 +781,23 @@ mod tests {
             Some(&Asked::CallBack {
                 the_one_before_is_still_alive: true
             })
+        );
+        assert!(!stage.any_callback_alive());
+    }
+
+    #[test]
+    fn a_render_context_dropped_without_being_freed_calls_nothing_back_and_is_left_alone() {
+        let (stage, mut render_context) = Stage::new();
+        render_context.call_back(stage.a_callback_whose_life_is_watched());
+
+        drop(render_context);
+
+        let after_it_was_set: Vec<Asked> = stage.calls().into_iter().skip(1).collect();
+        assert_eq!(
+            after_it_was_set,
+            [Asked::NothingCalledBack {
+                the_one_before_is_still_alive: true
+            }]
         );
         assert!(!stage.any_callback_alive());
     }
