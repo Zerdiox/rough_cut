@@ -349,8 +349,12 @@ where
         time: Duration,
         a_newer_one_is_wanted: bool,
     ) -> Result<(), Stopped<Error, W>> {
+        let of_the_last_frame = self
+            .timeline
+            .frame_rate
+            .time_of_frame(self.timeline.last_frame);
         (self.show)(ViewUpdate::Position {
-            time,
+            time: time.min(of_the_last_frame),
             a_newer_one_is_wanted,
         })
         .map_err(Stopped::Window)
@@ -1334,6 +1338,36 @@ mod tests {
                 ToLibmpv::Pause(true),
                 exact_seek_to(HALF_A_FRAME_BEFORE_THE_SECOND_BEFORE_THE_LAST)
             ]
+        );
+    }
+
+    #[test]
+    fn where_libmpv_stands_past_the_last_frame_the_time_shown_is_that_of_the_last_frame() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
+
+        libmpv_comes_to_stand_at_and_tells_so(&mut coordinator, &libmpv, THE_END_OF_THE_SOUND);
+
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(THE_LAST_FRAME)]
+        );
+    }
+
+    #[test]
+    fn a_landing_past_the_last_frame_is_shown_as_the_last_frame_too() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
+        coordinator.handle(STEP_FORWARD).unwrap();
+        seen_since_last_asked(&seen);
+
+        playback_restarts_at(&mut coordinator, &libmpv, THE_END_OF_THE_SOUND);
+
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(THE_LAST_FRAME)]
         );
     }
 
