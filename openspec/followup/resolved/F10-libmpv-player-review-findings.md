@@ -7,6 +7,8 @@ capability:
 location: the libmpv player; in spike/slint-playback/src/mpv/ and src/mpv_platform/ until it is moved
 type: tech-debt
 size: M
+resolved: 2027-01-01
+resolved_by: turn-spike-into-app
 ---
 
 ## What

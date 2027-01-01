@@ -7,6 +7,8 @@ capability:
 location:
 type: idea
 size: S
+resolved: 2027-01-01
+resolved_by: turn-spike-into-app
 ---
 
 ## What

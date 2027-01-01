@@ -1,11 +1,11 @@
-# Spec Delta
+# recording-playback Specification
 
 ## Purpose
 
 Defines how a user opens a recording in RoughCut and watches it: playing and pausing, moving to any
 moment on the timeline, and stepping through single frames to find the exact one.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: A recording is opened from the window or at start
 The user SHALL be able to open a recording with an Open control that shows Windows' file chooser,
@@ -22,6 +22,10 @@ that is open.
 #### Scenario: Nothing open yet
 - **WHEN** RoughCut is started without a recording
 - **THEN** the window says how to open one and the playback controls cannot be used
+
+#### Scenario: While a recording loads
+- **WHEN** a recording has been chosen and its first frame is not shown yet
+- **THEN** the playback controls cannot be used until it is
 
 #### Scenario: A file that is not a recording
 - **WHEN** the user chooses a file RoughCut cannot play

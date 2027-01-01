@@ -7,6 +7,8 @@ capability:
 location: D:\Projects\Combine & upload\xtask\src\dist.rs
 type: tech-debt
 size: S
+resolved: 2027-01-01
+resolved_by: turn-spike-into-app
 ---
 
 ## What
