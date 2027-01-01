@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
+pub mod bundle;
 pub mod ffmpeg;
+pub mod folder;
 pub mod probe;
+pub mod readiness;
 #[cfg(any(test, feature = "test-support"))]
 #[expect(
     clippy::expect_used,

@@ -10,6 +10,7 @@ use rc_player::player::{Looks, Player};
 use rc_player::timing::Timeline;
 use rc_player::volume::Volume;
 use rc_tools::ffmpeg::PictureSize;
+use rc_tools::folder;
 use rc_tools::sample::{self, Asked};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
@@ -116,10 +117,13 @@ fn within<T: Send + 'static>(what: &'static str, ask: impl FnOnce() -> T + Send 
 
 impl Windowless {
     pub fn on_the_numbered_clip() -> Self {
-        let source = Source::open(sample::numbered_frames_clip())
+        let source = Source::open(&sample::tools(), sample::numbered_frames_clip())
             .expect("the numbered clip could not be probed, which needs FFmpeg");
         let (player, controls, unheard) = within("starting", || {
-            Player::start_without_a_window(&Library::from_environment(), Volume::SILENT)
+            Player::start_without_a_window(
+                &Library::in_folder(&folder::in_development()),
+                Volume::SILENT,
+            )
         })
         .unwrap_or_else(|unstarted| panic!("this test needs libmpv: {unstarted}"));
         let looks = player.looks_for_tests();

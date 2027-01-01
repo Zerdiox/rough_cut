@@ -17,41 +17,28 @@ pub mod timing;
 pub mod volume;
 
 use rc_platform::mpv::{self, Starting, code};
-use std::env;
-use std::ffi::OsStr;
 use std::io;
 use std::path::{self, Path, PathBuf};
 
-const FOLDER_VARIABLE: &str = "ROUGHCUT_MPV";
 const LIBRARY_FILE: &str = "libmpv-2.dll";
 const VIDEO_OUTPUT_OPTION: &str = "vo";
 const SOUND_OUTPUT_OPTION: &str = "ao";
 const NO_OUTPUT: &str = "null";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Library {
-    InFolder(PathBuf),
-    WhereWindowsFindsIt,
+pub struct Library {
+    folder: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(
-        "the place of {LIBRARY_FILE} in the folder {} that {FOLDER_VARIABLE} names could not be \
-         worked out: {source}",
+        "the place of {LIBRARY_FILE} in the folder {} could not be worked out: {source}",
         .folder.display()
     )]
     FolderUnusable { folder: PathBuf, source: io::Error },
-    #[error(
-        "libmpv could not be loaded from {}, the place {FOLDER_VARIABLE} names: {source}",
-        .file.display()
-    )]
+    #[error("libmpv could not be loaded from {}: {source}", .file.display())]
     NotInFolder { file: PathBuf, source: io::Error },
-    #[error(
-        "Windows could not find and load {LIBRARY_FILE}: {source}; set {FOLDER_VARIABLE} to the \
-         folder that holds it"
-    )]
-    NotFoundByWindows { source: io::Error },
     #[error("libmpv did not start: {}", meaning(.0))]
     NotStarted(mpv::Error),
     #[error(
@@ -91,26 +78,15 @@ pub enum Error {
 }
 
 impl Library {
-    pub fn from_environment() -> Self {
-        Self::found_in(env::var_os(FOLDER_VARIABLE).as_deref())
-    }
-
-    pub fn found_in(folder: Option<&OsStr>) -> Self {
-        match folder.filter(|folder| !folder.is_empty()) {
-            Some(folder) => Self::InFolder(PathBuf::from(folder)),
-            None => Self::WhereWindowsFindsIt,
+    pub fn in_folder(folder: &Path) -> Self {
+        Self {
+            folder: folder.to_path_buf(),
         }
     }
 
     fn load(&self) -> Result<(), Error> {
-        match self {
-            Self::InFolder(folder) => {
-                let file = file_in(folder)?;
-                rc_platform::load(&file).map_err(|source| Error::NotInFolder { file, source })
-            }
-            Self::WhereWindowsFindsIt => rc_platform::load(LIBRARY_FILE.as_ref())
-                .map_err(|source| Error::NotFoundByWindows { source }),
-        }
+        let file = file_in(&self.folder)?;
+        rc_platform::load(&file).map_err(|source| Error::NotInFolder { file, source })
     }
 }
 
@@ -161,7 +137,6 @@ mod tests {
     use super::{Error, Library, file_in, meaning, version};
     use rc_platform::mpv::{self, code};
     use std::env;
-    use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -207,23 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_is_given_is_where_the_library_is_loaded_from() {
-        assert_eq!(
-            Library::found_in(Some(OsStr::new("D:/tools/mpv"))),
-            Library::InFolder(PathBuf::from("D:/tools/mpv"))
-        );
-    }
-
-    #[test]
-    fn without_a_folder_windows_looks_for_the_library_itself() {
-        assert_eq!(Library::found_in(None), Library::WhereWindowsFindsIt);
-        assert_eq!(
-            Library::found_in(Some(OsStr::new(""))),
-            Library::WhereWindowsFindsIt
-        );
-    }
-
-    #[test]
     fn the_library_is_asked_for_by_its_full_path_with_backslashes() -> Result<(), Error> {
         assert_eq!(
             file_in(Path::new("D:/tools/mpv"))?,
@@ -247,7 +205,7 @@ mod tests {
         let folder = env::temp_dir().join("roughcut-spike-folder-without-libmpv");
         let file = folder.join("libmpv-2.dll");
 
-        let refused = version(&Library::InFolder(folder));
+        let refused = version(&Library::in_folder(&folder));
 
         let Err(failure) = refused else {
             panic!("libmpv was loaded from a folder that does not hold it: {refused:?}");

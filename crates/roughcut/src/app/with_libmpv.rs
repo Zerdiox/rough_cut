@@ -16,6 +16,8 @@ use rc_player::outbox::Outbox;
 use rc_player::picture::{self, Drawn};
 use rc_player::player::{Controls, Player};
 use rc_player::{self as mpv, Library};
+use rc_tools::ffmpeg::Tools;
+use rc_tools::folder;
 use slint::{BackendSelector, ComponentHandle};
 use std::fmt;
 use std::rc::Rc;
@@ -41,8 +43,9 @@ fn summary_line(drawn: &Drawn, told_at_the_end: ToldAtTheEnd) -> String {
 }
 
 pub fn run(arguments: Arguments) -> Result<(), Error> {
+    let tools = folder::in_development();
     let (player_told_to_quit_after_the_window_is_gone, controls, unheard) =
-        Player::start(&Library::from_environment(), arguments.volume)?;
+        Player::start(&Library::in_folder(&tools), arguments.volume)?;
     let player = &player_told_to_quit_after_the_window_is_gone;
     BackendSelector::new()
         .require_opengl()
@@ -131,7 +134,10 @@ fn play(
     arrivals: &Receiver<Arrived>,
     presenter: &slint::Weak<MainWindow>,
 ) -> (Coordinated, ToldAtTheEnd) {
-    let source = match Source::open(arguments.recording) {
+    let source = match Source::open(
+        &Tools::in_folder(&folder::in_development()),
+        arguments.recording,
+    ) {
         Ok(source) => source,
         Err(unopened) => {
             return (

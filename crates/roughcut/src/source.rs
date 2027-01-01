@@ -11,8 +11,8 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn open(recording: PathBuf) -> Result<Self, probe::Error> {
-        let facts = probe(&Tools::from_environment(), &recording)?;
+    pub fn open(tools: &Tools, recording: PathBuf) -> Result<Self, probe::Error> {
+        let facts = probe(tools, &recording)?;
         Ok(Self { recording, facts })
     }
 

@@ -1,4 +1,5 @@
 use crate::ffmpeg::{PictureSize, Tools};
+use crate::folder;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -139,11 +140,11 @@ pub fn frame_number_in(pixels: &[u8], picture: PictureSize) -> Option<u64> {
     })
 }
 
-const FFMPEG_IS_NEEDED: &str =
-    "this test needs FFmpeg: set ROUGHCUT_FFMPEG to the folder holding ffmpeg.exe and ffprobe.exe";
+const FFMPEG_IS_NEEDED: &str = "this test needs FFmpeg: run `cargo xtask fetch-tools`, or set ROUGHCUT_TOOLS to the folder \
+     holding ffmpeg.exe and ffprobe.exe";
 
 pub fn tools() -> Tools {
-    Tools::from_environment()
+    Tools::in_folder(&folder::in_development())
 }
 
 pub fn folder() -> PathBuf {

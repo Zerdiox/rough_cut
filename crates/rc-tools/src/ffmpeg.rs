@@ -1,12 +1,10 @@
-use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 
-const FOLDER_VARIABLE: &str = "ROUGHCUT_FFMPEG";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,20 +14,10 @@ pub struct Tools {
 }
 
 impl Tools {
-    pub fn from_environment() -> Self {
-        Self::found_in(env::var_os(FOLDER_VARIABLE).as_deref())
-    }
-
-    pub fn found_in(folder: Option<&OsStr>) -> Self {
-        match folder.filter(|folder| !folder.is_empty()).map(Path::new) {
-            Some(folder) => Self {
-                ffmpeg: folder.join("ffmpeg.exe"),
-                ffprobe: folder.join("ffprobe.exe"),
-            },
-            None => Self {
-                ffmpeg: PathBuf::from("ffmpeg"),
-                ffprobe: PathBuf::from("ffprobe"),
-            },
+    pub fn in_folder(folder: &Path) -> Self {
+        Self {
+            ffmpeg: folder.join("ffmpeg.exe"),
+            ffprobe: folder.join("ffprobe.exe"),
         }
     }
 }
@@ -111,28 +99,17 @@ impl Drop for RunningTool {
 #[cfg(test)]
 mod tests {
     use super::{PictureSize, Tools};
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn the_tools_are_taken_from_the_given_folder() {
         assert_eq!(
-            Tools::found_in(Some(OsStr::new("C:/tools/ffmpeg"))),
+            Tools::in_folder(Path::new("C:/tools/ffmpeg")),
             Tools {
                 ffmpeg: PathBuf::from("C:/tools/ffmpeg").join("ffmpeg.exe"),
                 ffprobe: PathBuf::from("C:/tools/ffmpeg").join("ffprobe.exe"),
             }
         );
-    }
-
-    #[test]
-    fn without_a_folder_the_tools_are_left_to_the_search_path() {
-        let on_the_search_path = Tools {
-            ffmpeg: PathBuf::from("ffmpeg"),
-            ffprobe: PathBuf::from("ffprobe"),
-        };
-        assert_eq!(Tools::found_in(None), on_the_search_path);
-        assert_eq!(Tools::found_in(Some(OsStr::new(""))), on_the_search_path);
     }
 
     #[test]
