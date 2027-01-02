@@ -28,3 +28,10 @@ that opened, RoughCut goes away without a word while Azzey steps through it.
 - libavcodec writes `no frame!` lines to stderr while such a file loads.
 - A real damaged recording, such as one cut off by a crash of the recorder, would say more than
   the generated samples.
+- A likely cause of the crash, read in the source of the pinned build on 2027-01-02 and not
+  provoked: a frame step works out its target from `past_frames[num_past_frames - 1]`
+  (`calculate_framestep_pts` in `player/playloop.c`), and that count is 0 after every seek until
+  a frame is shown (`reset_video_state` in `player/video.c`). A step after a landing that gave no
+  frame reads before the array; before the first frame ever the pointer is said to be null.
+- The coordinator holds a step back while a seek is on its way (`take_a_step_that_waits`), but
+  not after a landing without a frame. See `docs/libmpv.md`, section 6.
