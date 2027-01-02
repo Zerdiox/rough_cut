@@ -2,17 +2,7 @@
 
 ## State
 
-Written: 2027-01-02 after a71b567
-Goal: build the change with sub-agents and get a pull request ready against `main`
-Uncommitted: none
-In progress: none
-Next:
-1. Every task in `tasks.md` is ticked. What is left needs Kenny's go, which he has not given yet:
-   a read-only agent reads the whole diff against the delta spec and the design (the commits
-   98cfe80, 7e04267 and d6a4bc0 were never read that way), then the gate, closing this note, and
-   `/openspec-archive-change` with "Sync now" on this branch.
-2. After the archive is committed and pushed: mark pull request 2 ready for review, on Kenny's
-   go. Only Kenny merges.
+Closed: 2027-01-02
 
 ## Log
 
@@ -150,3 +140,30 @@ Next:
   F23 to F28; Next ID is F29.
 - Not checked: the quick fixes were not read by the `rust-pitfall-reviewer` agent; they are test
   code, read by the coordinating session.
+
+### 2027-01-02, the whole-diff read and the archive
+- Kenny's go: run the whole-diff read, archive the change with its specs synced, commit and push
+  that to this branch, and mark pull request 2 ready for review. On the read's findings: narrow
+  the scenario's words and record both follow-ups.
+- Commits: 6523a8a (the test for the other half of the scenario, five wording fixes in the
+  design), 24bf031 (the scenario narrowed, F29 and F30).
+- Checked: the whole diff at c29651e read against the delta spec and the design by a read-only
+  agent. It found no contradiction on the main paths and no broken rule, and the commits 98cfe80,
+  7e04267 and d6a4bc0 match the spec and the design.
+- Checked: `cargo xtask gate` green before 6523a8a and again before the archive, both with 547
+  tests. `pnpm exec openspec validate --all --strict` passed before 24bf031. The new test was seen
+  by its builder to fail against the loop changed on purpose to go back; not rerun that way by the
+  coordinating session.
+- Decided: the scenario "A file chosen while another was still loading" now speaks of a second
+  file that has video in it but cannot be played. A file refused before it reaches the player
+  leaves the first file loading, which is part of F29.
+- Decided: F29 (files chosen close together are probed apart) and F30 (a recording that failed
+  leaves its time on screen) are recorded; Next ID is F31. F15 to F18 are resolved by this change.
+- Not checked: findings of the read left as they are, none of them seen to happen.
+  - "The frame where it stood" is near, not exact, when the recording before was playing or being
+    sought at the moment the other file was chosen.
+  - If the position cannot be read when a recording's first frame lands, the viewer stays black.
+  - The watchdog stops watching when `run` returns, a moment before the process ends by itself.
+  - The earlier picture could show for one redraw if the first position arrives before libmpv has
+    drawn. Kenny saw no flash in the manual check.
+- Not checked: a stuck player was not tried in the real window.

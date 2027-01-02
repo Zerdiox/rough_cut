@@ -7,6 +7,8 @@ capability:
 location: crates/rc-player/src/asked.rs, timing.rs, volume.rs, coordinator.rs
 type: tech-debt
 size: S
+resolved: 2027-01-02
+resolved_by: steady-the-player
 ---
 
 ## What
