@@ -73,8 +73,9 @@ place in the queue but not which file a later restart belongs to.
 Before it asks for the load, the coordinator pauses the core and shows the window that nothing
 plays. Play, Pause, steps and seeks that arrive before the recording's first frame has landed are
 counted and not done: the window already disables its controls while a recording loads, so such a
-command was meant for the recording before. Dragging a clip's end is still answered, because it
-changes no picture.
+command was meant for the recording before. A seek is still told as taken, so the window does not
+wait for an answer that never comes. Dragging a clip's end is still answered, because it changes
+no picture.
 
 Alternative: libmpv's `reset-on-next-file=pause` would restore the pause at each load, but to the
 value of the start option and only between files, which leaves the first load and the order of
@@ -100,7 +101,7 @@ position it knew and the marks). When a newly opened recording stops with a play
 Going back shows the frame by the coordinator's own exact seek, sent when the first frame has
 landed and before any position is shown. That path is already proven frame-exact by the tests in
 `without_a_window.rs`. The window is told of a return separately from an open, because an open
-clears the could-not-be-opened message (`show_that_it_is_open`) and a return must leave it.
+clears the could-not-be-opened message and a return must leave it.
 
 The window shows no picture from the moment a recording is opened or gone back to until its first
 position arrives (`ui/main.slint`): the texture still holds the last frame of the recording before,
@@ -147,7 +148,8 @@ that plays costs more than showing one that does not.
   result over a channel, and `run` waits for it until 4 seconds after the window stopped running.
   Past that it writes the failure to stderr and ends the process at once, the way the watchdog
   below does and for the same reason: an ordinary exit unloads libmpv, and the unload can wait on
-  what is stuck. The player and the listener are owned by that thread in this case and are not
+  what is stuck. The exit code is 1, and neither the close-timings nor the summary line is
+  written. The player and the listener are owned by that thread in this case and are not
   touched. Four seconds leaves a second to leave within the spec's five.
 - **A watchdog for what the window's thread itself waits on** (`roughcut`, beside
   `with_libmpv.rs`; the ending in rc-platform): the wait above starts only when the window has
@@ -165,7 +167,7 @@ that plays costs more than showing one that does not.
   of a second, since a stderr nobody reads must not hold the process either. A thread and a timed
   wait need no library.
 - **Waiting for the listener's thread** (rc-player, `listener.rs`): the thread says when it ends,
-  and `Listening::drop` waits for that for a limited time before it joins; past it, a line on
+  and `Listening::drop` waits for that for one second before it joins; past it, a line on
   stderr and the thread is left behind. This also ends the one hang the test harness could have:
   `Windowless::drop` letting go of the listener while the coordinator never read the queue. A
   coordinator that has not ended by then fails the test instead of printing a line.
@@ -198,6 +200,9 @@ This comes first because it shrinks the commands and the tests that every later 
 - [Going back draws the earlier recording's first frame for a moment before the frame it stood on]
   → the picture is not shown and the controls cannot be used until the right frame has landed,
   while the time reads 00:00:00.000; `start=` is the way out if it is noticed.
+- [The picture is shown when the first position arrives, which can be one redraw before libmpv
+  has drawn the new frame] → the earlier picture could show for that one redraw; it was not seen
+  in the real window, and showing the picture only once libmpv has drawn is the way out if it is.
 - [A close that hits the limit leaves libmpv without its quit] → the process ends anyway, and
   Windows takes back what it held; the stderr line says it happened.
 - [Four seconds could cut a slow but healthy close] → closes measured so far took about 30 ms, and

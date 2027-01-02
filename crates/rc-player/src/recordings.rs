@@ -758,6 +758,31 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_left_before_its_first_frame_with_none_before_it_is_not_gone_back_to() {
+        let outcome = what_happens([
+            asked_for(THE_FIRST),
+            asked_for(THE_SECOND),
+            cannot_be_played(2),
+            the_window_closes(),
+        ]);
+
+        assert_eq!(outcome.finished.ended, Ok(()));
+        assert_eq!(
+            outcome.seen_of_what_is_open(),
+            [
+                Seen::Opens(THE_FIRST),
+                Seen::Opens(THE_SECOND),
+                Seen::CouldNotBeOpened(THE_SECOND),
+                Seen::NothingIsOpen,
+            ]
+        );
+        assert_eq!(
+            outcome.libmpv.loads_and_seeks(),
+            [load(THE_FIRST), load(THE_SECOND)]
+        );
+    }
+
+    #[test]
     fn a_return_left_before_its_frame_landed_still_knows_where_the_recording_stood() {
         let outcome = what_happens([
             asked_for(THE_FIRST),
