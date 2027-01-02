@@ -1110,7 +1110,7 @@ mod tests {
     ) -> Receiver<Command> {
         let (ask, commands) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
         for command in asked {
-            ask.send(command).unwrap();
+            ask.try_send(command).unwrap();
         }
         commands
     }
@@ -2900,7 +2900,9 @@ mod tests {
         run_until_it_ends(Staging::of_a_window_that_closed_at_once(libmpv))
     }
 
-    fn is_stopped_for_want_of_a_picture(ended: &Ended) -> bool {
+    fn is_stopped_for_want_of_a_picture<T>(
+        ended: &Result<T, Stopped<Error, &'static str>>,
+    ) -> bool {
         matches!(
             ended,
             Err(Stopped::Playback(Error::NoPicture { recording }))
@@ -2957,6 +2959,27 @@ mod tests {
             assert_eq!(outcome.sent, what_is_asked_to_show_the_recording());
             assert_eq!(outcome.seen.last(), Some(&the_picture_at(Duration::ZERO)));
         }
+    }
+
+    #[test]
+    fn a_recording_already_shown_is_not_asked_again_whether_libmpv_has_a_picture_for_it() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let seen = Seen::default();
+        let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
+        *libmpv.has_a_picture.borrow_mut() = Ok(false);
+        coordinator
+            .handle(seek_to_rest_at(Duration::from_secs(8)))
+            .unwrap();
+        libmpv.sent_since_last_asked();
+        seen_since_last_asked(&seen);
+
+        playback_restarts_at(&mut coordinator, &libmpv, Duration::from_secs(8));
+
+        assert_eq!(libmpv.sent_since_last_asked(), NOTHING_SENT);
+        assert_eq!(
+            seen_since_last_asked(&seen),
+            [the_picture_at(Duration::from_secs(8))]
+        );
     }
 
     #[test]
@@ -3389,6 +3412,20 @@ mod tests {
             [the_picture_at(FRAME_102_582)]
         );
         assert_eq!(libmpv.sent_since_last_asked(), NOTHING_SENT);
+    }
+
+    #[test]
+    fn a_recording_gone_back_to_that_libmpv_has_no_picture_for_is_unloaded_and_sought_nowhere() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        *libmpv.has_a_picture.borrow_mut() = Ok(false);
+        let seen = Seen::default();
+        let mut coordinator = loaded_to_show_first_the_frame_at(&libmpv, &seen, FRAME_102_582);
+
+        let heard = coordinator.hear(News::PlaybackRestarted);
+
+        assert!(is_stopped_for_want_of_a_picture(&heard), "{heard:?}");
+        assert_eq!(libmpv.sent_since_last_asked(), [command("stop", &[])]);
+        assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
     }
 
     #[test]

@@ -202,19 +202,19 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 
 ## 6. Follow-up harvest
 
-- [ ] 6.1 Fix each quick fix the earlier groups added to this group
-- [ ] 6.2 List each other out-of-scope issue discovered during implementation as a follow-up
+- [x] 6.1 Fix each quick fix the earlier groups added to this group
+- [x] 6.2 List each other out-of-scope issue discovered during implementation as a follow-up
   candidate in the completion summary; record them (see openspec/followup/README.md) on Kenny's go.
-- [ ] 6.3 Quick fix added by group 4: in the tests of `crates/rc-player/src/coordinator.rs`,
+- [x] 6.3 Quick fix added by group 4: in the tests of `crates/rc-player/src/coordinator.rs`,
   `a_window_that_closed_after_asking` sends with a wait into its own 64-place queue before anyone
   reads it; use a send that does not wait, as the other helpers there do.
-- [ ] 6.4 Quick fix added by the review of 3.7: the four tests of `the-picture-is-shown` in
+- [x] 6.4 Quick fix added by the review of 3.7: the four tests of `the-picture-is-shown` in
   `crates/roughcut/src/app.rs` read the window's property, not the picture. Name the `Image` in
   `crates/roughcut/ui/main.slint` and let the tests also look for it, so they fail when the
   `Image` stops using the property.
-- [ ] 6.5 Quick fix added by the review of 3.10: in the tests of
+- [x] 6.5 Quick fix added by the review of 3.10: in the tests of
   `crates/rc-player/src/coordinator.rs`, add one where a recording gone back to has no picture:
   it ends for want of a picture, `stop` is the last thing sent and no seek is sent.
-- [ ] 6.6 Quick fix added by the review of 3.10: in the tests of `coordinator.rs`, add one where
+- [x] 6.6 Quick fix added by the review of 3.10: in the tests of `coordinator.rs`, add one where
   libmpv has no picture any more when a later seek lands on a recording already shown: nothing
   is stopped and the position is shown, so the question stays asked once per recording.

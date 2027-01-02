@@ -1399,8 +1399,20 @@ mod tests {
         let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
         put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
         the_first_position_arrives(&window);
-        assert!(window.get_the_picture_is_shown());
+        assert_the_picture_is_shown(&window);
         window
+    }
+
+    #[track_caller]
+    fn assert_the_picture_is_shown(window: &MainWindow) {
+        assert!(window.get_the_picture_is_shown());
+        assert_eq!(all_called(window, "picture").len(), 1, "pictures shown");
+    }
+
+    #[track_caller]
+    fn assert_no_picture_is_shown(window: &MainWindow) {
+        assert!(!window.get_the_picture_is_shown());
+        assert_eq!(all_called(window, "picture").len(), 0, "pictures shown");
     }
 
     fn assert_no_picture_is_shown_until_the_first_position_arrives(told: ForTheWindow) {
@@ -1412,9 +1424,9 @@ mod tests {
             ForTheWindow::Shown(ViewUpdate::Transport { playing: false }),
         );
 
-        assert!(!window.get_the_picture_is_shown());
+        assert_no_picture_is_shown(&window);
         the_first_position_arrives(&window);
-        assert!(window.get_the_picture_is_shown());
+        assert_the_picture_is_shown(&window);
     }
 
     #[test]
@@ -1434,12 +1446,12 @@ mod tests {
     #[test]
     fn with_no_recording_open_no_picture_is_shown() {
         let (never_opened, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
-        assert!(!never_opened.get_the_picture_is_shown());
+        assert_no_picture_is_shown(&never_opened);
 
         let window = a_window_showing_the_picture_of_a_recording();
         put_in(&window, ForTheWindow::NothingIsOpen);
 
-        assert!(!window.get_the_picture_is_shown());
+        assert_no_picture_is_shown(&window);
     }
 
     #[test]
@@ -1447,10 +1459,10 @@ mod tests {
         let window = a_window_showing_the_picture_of_a_recording();
 
         the_one_labelled(&window, "About").mock_single_click(PointerEventButton::Left);
-        assert!(!window.get_the_picture_is_shown());
+        assert_no_picture_is_shown(&window);
 
         the_one_labelled(&window, "Back").mock_single_click(PointerEventButton::Left);
-        assert!(window.get_the_picture_is_shown());
+        assert_the_picture_is_shown(&window);
     }
 
     #[test]
