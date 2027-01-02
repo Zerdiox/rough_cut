@@ -3,6 +3,7 @@ mod with_libmpv;
 use crate::arguments::Arguments;
 use crate::ui::{MainWindow, TimelineClip, TimelineMarker};
 use rc_player as mpv;
+use rc_player::arrivals::Close;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Clip, Colour, Marker};
 use rc_player::coordinator::{Arrived, ViewUpdate};
@@ -18,8 +19,6 @@ use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
-
-const COMMANDS_WAITING_AT_MOST: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -39,6 +38,11 @@ pub enum Error {
     CouldNotGetReady(String),
     #[error("the coordinator thread panicked")]
     CoordinatorPanicked,
+    #[error(
+        "the player, or making its tools ready, did not end in time after the window closed, so \
+         RoughCut ends without waiting any longer"
+    )]
+    PlayerDidNotEnd,
     #[error("the window could not be hidden: {0}")]
     WindowNotHidden(slint::PlatformError),
     #[error("the window cannot be made to draw with OpenGL, which libmpv needs: {0}")]
@@ -143,16 +147,17 @@ fn time_of(milliseconds: i64) -> Duration {
 
 struct AskedByTheWindow {
     queue: SyncSender<Arrived>,
+    close: Close,
 }
 
 impl Drop for AskedByTheWindow {
     fn drop(&mut self) {
-        drop(self.queue.send(Arrived::TheWindowCloses));
+        self.close.tell();
     }
 }
 
-fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>) {
-    let commands = Rc::new(AskedByTheWindow { queue });
+fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>, close: Close) {
+    let commands = Rc::new(AskedByTheWindow { queue, close });
     let sending = |command: Command| {
         let commands = Rc::clone(&commands);
         move || send_or_quit(&commands.queue, command)
@@ -323,12 +328,13 @@ fn colour_of(colour: Colour) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMANDS_WAITING_AT_MOST, CloseTimings, Error, ForTheWindow, LengthAndFrames, colour_of,
-        first_failure, put_in, put_the_dragged_clip_in, put_the_marks_in, put_the_position_in,
-        send_what_the_window_asks, show_until_closed,
+        CloseTimings, Error, ForTheWindow, LengthAndFrames, colour_of, first_failure, put_in,
+        put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
+        show_until_closed,
     };
     use crate::ui::{MainWindow, Palette, Stage, TimelineClip};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+    use rc_player::arrivals::{self, Arrivals, WAITING_AT_MOST};
     use rc_player::asked::{Command, Sought};
     use rc_player::clips::{Clip, Colour, Marker};
     use rc_player::coordinator::{Arrived, ViewUpdate};
@@ -339,9 +345,11 @@ mod tests {
     use std::cell::Cell;
     use std::collections::HashSet;
     use std::rc::Rc;
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::thread;
     use std::time::{Duration, Instant};
 
+    const LONGEST_WAIT_FOR_WHAT_SHOULD_NOT_WAIT: Duration = Duration::from_secs(5);
     const ZOOMED_IN: f32 = 20.0;
     const A_PIXEL_AND_A_HALF: f32 = 1.5;
     const SECONDS_IN_THE_WINDOW: f32 = 60.0;
@@ -352,19 +360,22 @@ mod tests {
         static WINDOWS_WITHOUT_A_SCREEN: () = i_slint_backend_testing::init_no_event_loop();
     }
 
-    struct Asked(Receiver<Arrived>);
+    struct Asked(Arrivals);
 
     impl Asked {
         fn try_iter(&self) -> impl Iterator<Item = Command> + '_ {
-            self.0.try_iter().filter_map(|arrived| match arrived {
-                Arrived::Asked(command) => Some(command),
-                _ => None,
-            })
+            self.0
+                .queue_for_tests()
+                .try_iter()
+                .filter_map(|arrived| match arrived {
+                    Arrived::Asked(command) => Some(command),
+                    _ => None,
+                })
         }
 
         fn try_recv(&self) -> Result<Command, TryRecvError> {
             loop {
-                if let Arrived::Asked(command) = self.0.try_recv()? {
+                if let Arrived::Asked(command) = self.0.queue_for_tests().try_recv()? {
                     return Ok(command);
                 }
             }
@@ -372,8 +383,8 @@ mod tests {
     }
 
     fn command_stream(window: &MainWindow) -> Asked {
-        let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
-        send_what_the_window_asks(window, queue);
+        let (queue, close, arrivals) = arrivals::queue();
+        send_what_the_window_asks(window, queue, close);
         Asked(arrivals)
     }
 
@@ -616,7 +627,7 @@ mod tests {
     }
 
     fn fill_the_command_queue_with_pauses(window: &MainWindow) {
-        for _ in 0..COMMANDS_WAITING_AT_MOST {
+        for _ in 0..WAITING_AT_MOST {
             window.invoke_pause();
         }
     }
@@ -1448,21 +1459,36 @@ mod tests {
     #[test]
     fn a_window_that_is_gone_tells_that_it_closes() {
         let window = window_without_a_screen();
-        let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
-        send_what_the_window_asks(&window, queue);
-        window.set_stage(Stage::Ready);
-        window.set_a_recording_is_open(true);
-        the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
+        let (queue, close, arrivals) = arrivals::queue();
+        let the_listener_still_has_the_queue = queue.clone();
+        send_what_the_window_asks(&window, queue, close);
 
         drop(window);
 
-        let arrived: Vec<Arrived> = arrivals.try_iter().collect();
-        assert!(
-            matches!(
-                arrived.as_slice(),
-                [Arrived::Asked(Command::Play), Arrived::TheWindowCloses]
-            ),
-            "{arrived:?}"
+        let (tell, told) = mpsc::sync_channel(1);
+        thread::spawn(move || tell.send(arrivals.wait_for_the_next()));
+        assert_eq!(
+            told.recv_timeout(LONGEST_WAIT_FOR_WHAT_SHOULD_NOT_WAIT),
+            Ok(Arrived::TheWindowCloses)
+        );
+        drop(the_listener_still_has_the_queue);
+    }
+
+    #[test]
+    fn a_window_that_goes_while_its_queue_is_full_waits_for_no_room_to_tell_that_it_closes() {
+        let (tell, told) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let (window, Asked(arrivals)) = a_minute_long_window_and_its_commands();
+            fill_the_command_queue_with_pauses(&window);
+
+            drop(window);
+
+            tell.send(arrivals.wait_for_the_next())
+        });
+
+        assert_eq!(
+            told.recv_timeout(LONGEST_WAIT_FOR_WHAT_SHOULD_NOT_WAIT),
+            Ok(Arrived::TheWindowCloses)
         );
     }
 
@@ -1560,7 +1586,7 @@ mod tests {
         the_one_labelled(&window, "Timeline").set_accessible_value("25");
         mock_elapsed_time(Duration::from_millis(100));
         let waiting: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(waiting, [Command::Pause; COMMANDS_WAITING_AT_MOST]);
+        assert_eq!(waiting, [Command::Pause; WAITING_AT_MOST]);
 
         assert_eq!(seeks_sent_within_200_milliseconds(&commands), [seconds(25)]);
     }
@@ -1576,7 +1602,7 @@ mod tests {
         move_the_pointer_to_second(&window, 52.0);
         release_the_pointer_at_second(&window, 52.0);
         let waiting: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(waiting, [Command::Pause; COMMANDS_WAITING_AT_MOST]);
+        assert_eq!(waiting, [Command::Pause; WAITING_AT_MOST]);
 
         let sent_later = seeks_sent_within_200_milliseconds(&commands);
         let a_pixel_and_a_half = time_of_a_pixel_and_a_half(&window, 1.0);
@@ -1914,7 +1940,7 @@ mod tests {
         the_one_labelled(&window, "Clip end").set_accessible_value("25");
         mock_elapsed_time(Duration::from_millis(100));
         let waiting: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(waiting, [Command::Pause; COMMANDS_WAITING_AT_MOST]);
+        assert_eq!(waiting, [Command::Pause; WAITING_AT_MOST]);
 
         let sent_later: Vec<(usize, Duration)> = (0..10)
             .flat_map(|_| {

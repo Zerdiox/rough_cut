@@ -116,31 +116,31 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 
 ## 4. The close never waits without a limit
 
-- [ ] 4.1 In rc-player, in a new small module for telling of the close, write failing tests: once
+- [x] 4.1 In rc-player, in a new small module for telling of the close, write failing tests: once
   told, the next arrival read is the close, also when the queue was full when it was told; telling
   never waits on a full queue; telling twice is the same as once. Run them and see them fail
   (design, "The close never waits without a limit").
-- [ ] 4.2 Make 4.1 pass, and use it for both sends on the window's thread (`AskedByTheWindow` in
+- [x] 4.2 Make 4.1 pass, and use it for both sends on the window's thread (`AskedByTheWindow` in
   `crates/roughcut/src/app.rs`, the picture's teardown in `app/with_libmpv.rs`), in the
   coordinator's `serve` and in the loop of group 3 where it waits for a recording or for the
   close. Done when 4.1 passes, a new test in `coordinator.rs` shows a close told while the queue
   is full ends the serving, and `cargo test --workspace` passes.
-- [ ] 4.3 In `crates/rc-player/src/listener.rs`, write a failing test that letting go of the
+- [x] 4.3 In `crates/rc-player/src/listener.rs`, write a failing test that letting go of the
   listener returns within its limit when the listener's thread never ends, through a seam that
   lets a test supply such a thread; run it and see it fail (design, "The close never waits without
   a limit").
-- [ ] 4.4 Make 4.3 pass in `listener.rs`, and in `crates/roughcut/src/without_a_window.rs` make
+- [x] 4.4 Make 4.3 pass in `listener.rs`, and in `crates/roughcut/src/without_a_window.rs` make
   `Windowless::drop` fail the test, unless it is already panicking, when the coordinator has not
   ended in time. Done when 4.3 passes and the tests of `without_a_window.rs` do.
-- [ ] 4.5 In `crates/roughcut/src/app/with_libmpv.rs`, write a failing test of the wait for the
+- [x] 4.5 In `crates/roughcut/src/app/with_libmpv.rs`, write a failing test of the wait for the
   coordinator's thread as a function of its own: a result handed over in time is returned; none
   within the limit gives the error that the player did not end, without waiting longer. Run it and
   see it fail (design, "The close never waits without a limit").
-- [ ] 4.6 Make 4.5 pass and use it in `run`: the thread hands its result over a channel, the wait
+- [x] 4.6 Make 4.5 pass and use it in `run`: the thread hands its result over a channel, the wait
   ends 4 seconds after the window stopped running, and the error reaches `main` through
   `crates/roughcut/src/app.rs`. Done when 4.5 passes and the close-timings line is still written
   on a close in time.
-- [ ] 4.7 In `coordinator.rs` and `app/with_libmpv.rs`, change the tests of the summary line to
+- [x] 4.7 In `coordinator.rs` and `app/with_libmpv.rs`, change the tests of the summary line to
   expect it without `volume=`; run them and see them fail. Then remove the volume read from
   `coordinator.rs`, `Libmpv::volume` from the trait and from `player.rs`, and the `volume`
   property name from `commands.rs` (design, "The close never waits without a limit"). Done when

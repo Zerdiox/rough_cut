@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod arrivals;
 pub mod asked;
 pub mod clips;
 pub mod commands;

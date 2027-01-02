@@ -1,7 +1,8 @@
 use crate::Error;
+use crate::arrivals::Arrivals;
 use crate::clips::Marks;
 use crate::coordinator::{
-    self, Arrived, Carried, Libmpv, ReadBack, Recording, Served, ShownFirst, ViewUpdate,
+    self, Arrived, Carried, FramesDropped, Libmpv, Recording, Served, ShownFirst, ViewUpdate,
 };
 use crate::counted::Counted;
 use crate::ended::{Closing, Stopped};
@@ -30,7 +31,7 @@ pub enum Told<'a, R> {
 #[derive(Debug, Clone, Copy)]
 pub struct LastServed {
     pub closing: Closing,
-    pub read_back: ReadBack,
+    pub frames_dropped: FramesDropped,
     pub counted: Counted,
 }
 
@@ -86,7 +87,7 @@ impl<R: Playable> ToServe<R> {
 pub fn serve_one_after_another<R: Playable, W>(
     libmpv: &impl Libmpv,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
-    arrivals: &Receiver<Arrived>,
+    arrivals: &Arrivals,
     newest_recording: impl FnMut() -> Option<R>,
     tell: impl FnMut(Told<'_, R>) -> Result<(), W>,
 ) -> Finished<W> {
@@ -105,7 +106,7 @@ pub fn serve_one_after_another<R: Playable, W>(
 fn serve_until_the_window_closes<R: Playable, W>(
     libmpv: &impl Libmpv,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
-    arrivals: &Receiver<Arrived>,
+    arrivals: &Arrivals,
     mut newest_recording: impl FnMut() -> Option<R>,
     mut tell: impl FnMut(Told<'_, R>) -> Result<(), W>,
     last_served: &mut Option<LastServed>,
@@ -145,7 +146,7 @@ fn serve_until_the_window_closes<R: Playable, W>(
         );
         *last_served = Some(LastServed {
             closing: ran.closing,
-            read_back: ran.read_back,
+            frames_dropped: ran.frames_dropped,
             counted: ran.counted,
         });
         match ran.ended {
@@ -175,22 +176,22 @@ fn serve_until_the_window_closes<R: Playable, W>(
 }
 
 fn wait_for_a_recording<R>(
-    arrivals: &Receiver<Arrived>,
+    arrivals: &Arrivals,
     mut newest_recording: impl FnMut() -> Option<R>,
 ) -> Option<R> {
     loop {
-        match arrivals.recv() {
-            Ok(Arrived::Open) => {
+        match arrivals.wait_for_the_next() {
+            Arrived::Open => {
                 if let Some(newest) = newest_recording() {
                     return Some(newest);
                 }
             }
-            Ok(Arrived::Troubled(trouble)) => eprintln!(
+            Arrived::Troubled(trouble) => eprintln!(
                 "libmpv told of trouble while no recording was open: {}",
                 in_words(trouble)
             ),
-            Ok(Arrived::Asked(_) | Arrived::Heard(_)) => {}
-            Ok(Arrived::TheWindowCloses) | Err(_) => return None,
+            Arrived::Asked(_) | Arrived::Heard(_) => {}
+            Arrived::TheWindowCloses => return None,
         }
     }
 }
@@ -213,6 +214,7 @@ fn a_picture_that_can_be_drawn() -> Receiver<Result<(), picture::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{Finished, Playable, Told, serve_one_after_another};
+    use crate::arrivals::{self, WAITING_AT_MOST};
     use crate::asked::{Command, Sought};
     use crate::clips::{Clip, Marks};
     use crate::commands::ToLibmpv;
@@ -317,10 +319,6 @@ mod tests {
             Ok(self.stands_at.get())
         }
 
-        fn volume(&self) -> Result<f64, Unread> {
-            Ok(0.0)
-        }
-
         fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread> {
             Ok(PlaylistEntry(self.files_loaded.get()))
         }
@@ -378,6 +376,7 @@ mod tests {
     enum Happens {
         IsAskedFor(AMinuteOfVideo),
         Arrives(Arrived),
+        TheCloseIsTold,
     }
 
     fn what_happens(happenings: impl IntoIterator<Item = Vec<Happens>>) -> Outcome {
@@ -389,19 +388,19 @@ mod tests {
         answers: impl Fn(&Seen) -> Result<(), &'static str>,
     ) -> Outcome {
         let libmpv = LibmpvThatLandsAtOnce::default();
-        let (put, arrivals) = mpsc::channel();
+        let (put, close, arrivals) = arrivals::queue();
         let mut asked_for = VecDeque::new();
         for happening in happenings.into_iter().flatten() {
-            let arrived = match happening {
+            match happening {
                 Happens::IsAskedFor(recording) => {
                     asked_for.push_back(recording);
-                    Arrived::Open
+                    put.try_send(Arrived::Open).unwrap();
                 }
-                Happens::Arrives(arrived) => arrived,
-            };
-            put.send(arrived).unwrap();
+                Happens::Arrives(arrived) => put.try_send(arrived).unwrap(),
+                Happens::TheCloseIsTold => close.tell(),
+            }
         }
-        drop(put);
+        drop((put, close));
         let (tell, picture_can_be_drawn) = mpsc::sync_channel(1);
         tell.send(Ok(())).unwrap();
         let mut seen = Vec::new();
@@ -421,7 +420,7 @@ mod tests {
             finished,
             libmpv,
             seen,
-            never_served: arrivals.try_iter().collect(),
+            never_served: arrivals.queue_for_tests().try_iter().collect(),
         }
     }
 
@@ -550,6 +549,20 @@ mod tests {
 
         assert_eq!(outcome.finished.ended, Ok(()));
         assert!(outcome.finished.last_served.is_none());
+        assert_eq!(outcome.seen, []);
+        assert_eq!(outcome.libmpv.loads_and_seeks(), []);
+    }
+
+    #[test]
+    fn a_close_told_while_the_queue_is_full_ends_the_loop_while_nothing_is_open() {
+        let mut fill_the_queue = asked_for(THE_FIRST);
+        fill_the_queue.resize_with(WAITING_AT_MOST, || {
+            Happens::Arrives(Arrived::Asked(Command::Play))
+        });
+
+        let outcome = what_happens([fill_the_queue, vec![Happens::TheCloseIsTold]]);
+
+        assert_eq!(outcome.finished.ended, Ok(()));
         assert_eq!(outcome.seen, []);
         assert_eq!(outcome.libmpv.loads_and_seeks(), []);
     }

@@ -138,12 +138,6 @@ impl Libmpv for Controls {
         news::time_of(seconds).ok_or(Unread::NoTime(seconds))
     }
 
-    fn volume(&self) -> Result<f64, Unread> {
-        self.commands
-            .number_of(property::VOLUME)
-            .map_err(Unread::Refused)
-    }
-
     fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread> {
         self.commands
             .whole_number_of(property::ENTRY_JUST_LOADED)

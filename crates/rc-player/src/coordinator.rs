@@ -1,4 +1,5 @@
 use super::Error;
+use super::arrivals::Arrivals;
 use super::commands::transport::{Transport, for_transport};
 use super::commands::{self, ToLibmpv};
 use super::counted::Counted;
@@ -11,7 +12,7 @@ use crate::timing::Timeline;
 use rc_platform::mpv::{self, PlaylistEntry};
 use std::fmt;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvError};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const FIRST_FRAME: u64 = 0;
@@ -21,7 +22,6 @@ pub trait Libmpv {
     fn send(&self, instruction: &ToLibmpv) -> Result<(), mpv::Error>;
     fn is_seeking(&self) -> Result<bool, Unread>;
     fn position(&self) -> Result<Duration, Unread>;
-    fn volume(&self) -> Result<f64, Unread>;
     fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread>;
 }
 
@@ -67,21 +67,16 @@ pub enum ViewUpdate {
     },
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct ReadBack {
-    pub volume: Option<f64>,
-    pub frames_dropped: Option<u64>,
-}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FramesDropped(pub Option<u64>);
 
-impl fmt::Display for ReadBack {
+impl fmt::Display for FramesDropped {
     fn fmt(&self, line: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let known_or_not = |read: Option<String>| read.unwrap_or_else(|| NOT_KNOWN.to_owned());
-        write!(
-            line,
-            "volume={} mpv_dropped={}",
-            known_or_not(self.volume.map(|volume| volume.to_string())),
-            known_or_not(self.frames_dropped.map(|dropped| dropped.to_string()))
-        )
+        line.write_str("mpv_dropped=")?;
+        match self.0 {
+            Some(dropped) => write!(line, "{dropped}"),
+            None => line.write_str(NOT_KNOWN),
+        }
     }
 }
 
@@ -96,7 +91,7 @@ pub struct Ran<R, W> {
     pub ended: Result<Served<R>, Stopped<Error, W>>,
     pub stood_at: Option<Duration>,
     pub marks: Marks,
-    pub read_back: ReadBack,
+    pub frames_dropped: FramesDropped,
     pub counted: Counted,
     pub closing: Closing,
 }
@@ -293,24 +288,24 @@ where
 
     fn serve<R>(
         &mut self,
-        arrivals: &Receiver<Arrived>,
+        arrivals: &Arrivals,
         mut newest_recording: impl FnMut() -> Option<R>,
     ) -> Result<Served<R>, Stopped<Error, W>> {
         loop {
-            match arrivals.recv() {
-                Ok(Arrived::Asked(command)) => self.handle(command)?,
-                Ok(Arrived::Heard(news)) => self.hear(news)?,
-                Ok(Arrived::Troubled(trouble)) => {
+            match arrivals.wait_for_the_next() {
+                Arrived::Asked(command) => self.handle(command)?,
+                Arrived::Heard(news) => self.hear(news)?,
+                Arrived::Troubled(trouble) => {
                     if let Some(failure) = self.failure_told_by(trouble) {
                         return Err(Stopped::Playback(failure));
                     }
                 }
-                Ok(Arrived::Open) => {
+                Arrived::Open => {
                     if let Some(another) = newest_recording() {
                         return Ok(Served::UntilAnotherWasAskedFor(another));
                     }
                 }
-                Ok(Arrived::TheWindowCloses) | Err(RecvError) => {
+                Arrived::TheWindowCloses => {
                     return Ok(Served::UntilTheWindowClosed);
                 }
             }
@@ -695,20 +690,6 @@ where
         }
         (self.show)(ViewUpdate::ClipDragged { clip, now }).map_err(Stopped::Window)
     }
-
-    fn read_back(&self) -> ReadBack {
-        let volume = match self.libmpv.volume() {
-            Ok(volume) => Some(volume),
-            Err(unread) => {
-                eprintln!("libmpv did not tell its volume: {unread}");
-                None
-            }
-        };
-        ReadBack {
-            volume,
-            frames_dropped: self.frames_dropped,
-        }
-    }
 }
 
 pub struct Recording<'a> {
@@ -722,7 +703,7 @@ pub fn run<R, W>(
     libmpv: &impl Libmpv,
     recording: Recording<'_>,
     picture_can_be_drawn: &Receiver<Result<(), picture::Error>>,
-    arrivals: &Receiver<Arrived>,
+    arrivals: &Arrivals,
     carried: &mut Carried,
     newest_recording: impl FnMut() -> Option<R>,
     show: impl FnMut(ViewUpdate) -> Result<(), W>,
@@ -744,7 +725,6 @@ pub fn run<R, W>(
             Loading::NotAskedBecauseTheWindowClosedUnpainted => Ok(Served::UntilTheWindowClosed),
         });
     let served_until = Instant::now();
-    let read_back = coordinator.read_back();
     *carried = Carried {
         seeks_numbered: coordinator.seeks_numbered,
         libmpv_tells_of_changes: coordinator.libmpv_tells_of_changes,
@@ -753,7 +733,7 @@ pub fn run<R, W>(
         ended,
         stood_at: coordinator.position,
         marks: coordinator.marks,
-        read_back,
+        frames_dropped: FramesDropped(coordinator.frames_dropped),
         counted: coordinator.counted,
         closing: Closing { served_until },
     }
@@ -762,10 +742,11 @@ pub fn run<R, W>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Arrived, Carried, Coordinator, Libmpv, Loading, ReadBack, Recording, Served, ShownFirst,
-        ViewUpdate, run,
+        Arrived, Carried, Coordinator, FramesDropped, Libmpv, Loading, Recording, Served,
+        ShownFirst, ViewUpdate, run,
     };
     use crate::Error;
+    use crate::arrivals::{self, Arrivals};
     use crate::asked::{Command, Sought};
     use crate::clips::{Clip, Colour, Marker, Marks};
     use crate::commands::{NameNotUtf8, Observation, ToLibmpv};
@@ -814,7 +795,6 @@ mod tests {
         times_asked_whether_it_seeks_or_where_it_stands: Cell<u32>,
         seeking: RefCell<Result<bool, Unread>>,
         position: RefCell<Result<Duration, Unread>>,
-        volume: RefCell<Result<f64, Unread>>,
         was_told_to_load: Cell<bool>,
         entry_of_what_it_loads: RefCell<Result<PlaylistEntry, Unread>>,
     }
@@ -833,7 +813,6 @@ mod tests {
                 times_asked_whether_it_seeks_or_where_it_stands: Cell::new(0),
                 seeking: RefCell::new(Ok(false)),
                 position: RefCell::new(Ok(position)),
-                volume: RefCell::new(Ok(0.0)),
                 was_told_to_load: Cell::new(false),
                 entry_of_what_it_loads: RefCell::new(Ok(ITS_ENTRY)),
             }
@@ -905,10 +884,6 @@ mod tests {
             self.times_asked_whether_it_seeks_or_where_it_stands
                 .set(self.times_asked_whether_it_seeks_or_where_it_stands.get() + 1);
             self.position.borrow().clone()
-        }
-
-        fn volume(&self) -> Result<f64, Unread> {
-            self.volume.borrow().clone()
         }
 
         fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread> {
@@ -1104,7 +1079,7 @@ mod tests {
 
     struct Outcome {
         ended: Ended,
-        read_back: ReadBack,
+        frames_dropped: FramesDropped,
         counted: Counted,
         sent: Vec<ToLibmpv>,
         seen: Vec<ViewUpdate>,
@@ -1137,14 +1112,14 @@ mod tests {
     fn what_libmpv_said_first_and_then_what_the_window_asks(
         said: VecDeque<Result<News, Trouble>>,
         asked: Receiver<Command>,
-    ) -> Receiver<Arrived> {
-        let (put, arrivals) = mpsc::channel();
+    ) -> Arrivals {
+        let (put, _close, arrivals) = arrivals::queue();
         for said in said {
             let arrived = match said {
                 Ok(news) => Arrived::Heard(news),
                 Err(trouble) => Arrived::Troubled(trouble),
             };
-            put.send(arrived).unwrap();
+            put.try_send(arrived).unwrap();
         }
         thread::spawn(move || {
             let the_coordinator_listens = asked
@@ -1185,7 +1160,7 @@ mod tests {
             );
             let outcome = Outcome {
                 ended: ran.ended,
-                read_back: ran.read_back,
+                frames_dropped: ran.frames_dropped,
                 counted: ran.counted,
                 sent: staging.libmpv.sent.take(),
                 seen,
@@ -3003,57 +2978,24 @@ mod tests {
     }
 
     #[test]
-    fn at_the_end_the_volume_is_read_back_and_told_with_the_frames_libmpv_last_said_it_dropped() {
+    fn at_the_end_the_frames_libmpv_last_said_it_dropped_are_told() {
         let libmpv =
             ScriptedLibmpv::with_news([Ok(News::FramesDropped(2)), Ok(News::FramesDropped(3))]);
-        *libmpv.volume.borrow_mut() = Ok(25.0);
 
         let outcome = run_until_it_ends(Staging::of_a_window_that_closed_at_once(libmpv));
 
-        assert_eq!(
-            outcome.read_back,
-            ReadBack {
-                volume: Some(25.0),
-                frames_dropped: Some(3),
-            }
-        );
+        assert_eq!(outcome.frames_dropped, FramesDropped(Some(3)));
+        assert_eq!(outcome.frames_dropped.to_string(), "mpv_dropped=3");
     }
 
     #[test]
-    fn a_volume_libmpv_does_not_tell_and_frames_dropped_it_never_told_are_not_known() {
+    fn frames_dropped_that_libmpv_never_told_are_not_known() {
         let libmpv = ScriptedLibmpv::at_the_beginning();
-        *libmpv.volume.borrow_mut() = Err(Unread::Refused(mpv::Error::Code(
-            code::PROPERTY_UNAVAILABLE,
-        )));
 
         let outcome = run_until_it_ends(Staging::of_a_window_that_closed_at_once(libmpv));
 
-        assert_eq!(
-            outcome.read_back,
-            ReadBack {
-                volume: None,
-                frames_dropped: None,
-            }
-        );
-    }
-
-    #[test]
-    fn what_was_read_back_is_told_as_the_volume_and_the_frames_libmpv_dropped() {
-        let silent = ReadBack {
-            volume: Some(0.0),
-            frames_dropped: Some(0),
-        };
-        let quarter = ReadBack {
-            volume: Some(12.5),
-            frames_dropped: Some(7),
-        };
-
-        assert_eq!(silent.to_string(), "volume=0 mpv_dropped=0");
-        assert_eq!(quarter.to_string(), "volume=12.5 mpv_dropped=7");
-        assert_eq!(
-            ReadBack::default().to_string(),
-            "volume=unknown mpv_dropped=unknown"
-        );
+        assert_eq!(outcome.frames_dropped, FramesDropped(None));
+        assert_eq!(outcome.frames_dropped.to_string(), "mpv_dropped=unknown");
     }
 
     #[test]
@@ -3129,21 +3071,21 @@ mod tests {
         assert_eq!(outcome.counted, Counted::default());
     }
 
-    fn arrivals_of(arrived: impl IntoIterator<Item = Arrived>) -> Receiver<Arrived> {
-        let (put, arrivals) = mpsc::channel();
+    fn arrivals_of(arrived: impl IntoIterator<Item = Arrived>) -> Arrivals {
+        let (put, _close, arrivals) = arrivals::queue();
         for arrived in arrived {
-            put.send(arrived).unwrap();
+            put.try_send(arrived).unwrap();
         }
         arrivals
     }
 
-    fn served(libmpv: &ScriptedLibmpv, arrivals: &Receiver<Arrived>) -> (Ended, Vec<ViewUpdate>) {
+    fn served(libmpv: &ScriptedLibmpv, arrivals: &Arrivals) -> (Ended, Vec<ViewUpdate>) {
         served_carrying(libmpv, arrivals, &mut Carried::default())
     }
 
     fn served_carrying(
         libmpv: &ScriptedLibmpv,
-        arrivals: &Receiver<Arrived>,
+        arrivals: &Arrivals,
         carried: &mut Carried,
     ) -> (Ended, Vec<ViewUpdate>) {
         let mut seen = Vec::new();
@@ -3266,7 +3208,7 @@ mod tests {
             "{ended:?}"
         );
         assert_eq!(
-            arrivals.try_iter().collect::<Vec<_>>(),
+            arrivals.queue_for_tests().try_iter().collect::<Vec<_>>(),
             [Arrived::Asked(Command::Play)]
         );
     }
@@ -3419,6 +3361,27 @@ mod tests {
     }
 
     #[test]
+    fn a_close_told_while_the_queue_is_full_ends_the_serving_before_what_waits_is_served() {
+        let libmpv = ScriptedLibmpv::at_the_beginning();
+        let (queue, close, arrivals) = arrivals::queue();
+        while queue.try_send(Arrived::Heard(News::Paused(false))).is_ok() {}
+
+        close.tell();
+        drop((queue, close));
+        let (ended, seen) = served(&libmpv, &arrivals);
+
+        assert!(
+            matches!(ended, Ok(Served::UntilTheWindowClosed)),
+            "{ended:?}"
+        );
+        assert_eq!(
+            seen.len(),
+            WHAT_THE_WINDOW_IS_SHOWN_BEFORE_THE_LOAD,
+            "{seen:?}"
+        );
+    }
+
+    #[test]
     fn a_failure_libmpv_tells_after_the_window_said_it_closes_is_no_failure() {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let arrivals = arrivals_of([
@@ -3458,7 +3421,7 @@ mod tests {
     fn a_failure_libmpv_reports_that_is_not_the_files_is_told_as_what_it_is() {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let (_the_window_stays_open, arrivals) = {
-            let (put, arrivals) = mpsc::channel();
+            let (put, _close, arrivals) = arrivals::queue();
             put.send(Arrived::Troubled(Trouble::Reported(mpv::Error::Code(
                 code::PROPERTY_ERROR,
             ))))
@@ -3496,7 +3459,7 @@ mod tests {
     #[test]
     fn while_nothing_arrives_the_coordinator_waits_and_asks_libmpv_nothing() {
         let libmpv = ScriptedLibmpv::at_the_beginning();
-        let (put, arrivals) = mpsc::channel();
+        let (put, _close, arrivals) = arrivals::queue();
         let closing_later = thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
             put.send(Arrived::TheWindowCloses).unwrap();
