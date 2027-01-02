@@ -15,6 +15,8 @@ crates/rc-player/     the libmpv coordinator, its listener, news, commands and o
 crates/rc-tools/      the built-in tools: unpacking, locating, checking and probing; no unsafe
 crates/roughcut/      the exe: the Slint window (ui/main.slint), its wiring, arguments, About
 xtask/                developer commands
+docs/                 notes for whoever changes the code: libmpv.md says how the pinned libmpv
+                      behaves and where to read it
 roughcut/, tests/     the Python gallery and its tests
 openspec/             specs (intended behaviour), changes and follow-ups (working notes)
 ```
@@ -67,3 +69,6 @@ The libmpv build is pinned in `xtask/src/fetch_tools.rs` and its version in
 `crates/rc-platform/src/mpv.rs`; the player refuses any other build, and a test holds the two
 together. libmpv is fetched from a release in RoughCut's own GitHub repository, because the builder
 keeps his builds for about a month.
+
+Before changing code that talks to libmpv, read `docs/libmpv.md`. It is a map of that build, not
+proof: check the source it points at. When the pin moves, the note is checked again.
