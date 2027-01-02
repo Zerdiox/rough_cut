@@ -2,17 +2,18 @@
 
 ## State
 
-Written: 2027-01-02 after 3340ec0
+Written: 2027-01-02 after d6a4bc0
 Goal: build the change with sub-agents and get a pull request ready against `main`
 Uncommitted: none
 In progress: none
 Next:
-1. Kenny answers the three questions under "Not checked" in the Log (the watchdog, the earlier
-   picture while the next recording loads, a file whose picture cannot be decoded). A yes to one
-   becomes a new task in `tasks.md`, built before 5.2.
-2. Task 5.2, the manual check in the real window, with Kenny's go and Kenny at the screen.
-3. Group 6: the quick fix 6.3, Kenny's answers on the follow-up candidates below, then the
-   archive on this branch.
+1. Task 5.2, the manual check in the real window, with Kenny's go and Kenny at the screen. Beside
+   what the task lists, look at: a healthy recording still opens (the question about the picture
+   has only run without a video output); the black moment at every open, and whether the earlier
+   picture flashes for one redraw; a close in time still writes the close-timings and summary
+   lines.
+2. Group 6: the quick fixes 6.3 to 6.6, Kenny's answers on the follow-up candidates in the newest
+   Log entry, then the archive on this branch.
 
 ## Log
 
@@ -75,3 +76,60 @@ Next:
   - `Closing` has one field left and could be folded into `Ran`.
   - The test build of rc-platform prints `LNK4199: /DELAYLOAD:libmpv-2.dll ignored`.
   - An `ffprobe` started by the opener thread is not stopped at close.
+
+### 2027-01-02, Kenny's three answers (tasks 3.7 to 3.10 and 4.8 to 4.11)
+- Kenny's go: build his three answers with sub-agents on this branch, commit each and push to
+  the draft pull request. His answers: yes to the watchdog; the earlier picture may turn black,
+  without much complexity; sound only for an undecodable picture if it is easy, a message
+  otherwise. Later, on the builder's finding: yes, the 4-second wait ends the process at once too.
+- Commits: 98cfe80 (the watchdog), 7e04267 (the picture), d6a4bc0 (a recording without a picture).
+- Checked: `cargo xtask gate` green before each commit, run by the coordinating session, last with
+  544 tests. The watchdog read twice by the `rust-pitfall-reviewer` agent, the other two once: one
+  "must fix", fixed (the 4-second wait still ended with an ordinary exit). The three real-libmpv
+  tests with the undecodable samples passed five times in a row, as the builder reported; not
+  rerun five times by the coordinating session.
+- Decided: sound only was not the easy option, so such a recording is refused with the message.
+  Seen by the builder with the real libmpv: seeks land on the sound, steps move nothing, and on
+  the sample whose decoder gives no frame a step ended the process with an access violation
+  inside libmpv, 4 of 4 runs. Written into the delta spec as a scenario.
+- Decided: the question about the picture reads `video-dec-params/w`, because the selected track
+  and the container's size are both still there for the noise sample. That a healthy recording
+  always has it at its first restart is read from mpv's source at the pinned commit by the
+  reviewer, not from the fetched DLL.
+- Decided: `stop-playback-on-init-failure` is not used; it also refuses a recording whose sound
+  cannot be set up.
+- Decided: the process is ended with `TerminateProcess`, because an ordinary exit unloads libmpv
+  first. Read from Windows's documentation of `ExitProcess`, not seen in a run.
+- Gap calls not in the delta spec: when libmpv cannot say whether it has a picture, the recording
+  is served; after a slow teardown the watchdog can be first and a failure of the window itself is
+  then not told.
+- Not checked: nothing was run in a real window. The two endings of the process and the wiring in
+  `run` are held by reading only. The three later commits were not read against the delta spec by
+  a whole-diff agent.
+- Not checked: review findings left as they are.
+  - No test runs the two endings themselves; a test that starts a child process could.
+  - That both places that tell of the close tell the watchdog is held by the types in `run`.
+  - The test of the process ending throws away the child's stderr at its limit, and its control
+    relies on a thread-local destructor running at an ordinary exit.
+  - A close told between a recording's restart and the question about its picture stops a healthy
+    recording with a wrong line on stderr.
+- Not checked: follow-up candidates, not recorded yet, waiting for Kenny's go. The nine of the
+  entry above, still open, and four new ones:
+  - `a_paused_seek_shows_exactly_the_frame_asked_for_and_steps_show_its_neighbours` failed once in
+    about ten gate runs; it failed in none of the gate runs of this entry. Cause not looked at.
+  - A seek of the earlier recording can still reach the new one when the window's thread stalls
+    for a whole load.
+  - Clip-end drags held for the earlier recording are not forgotten when another opens.
+  - Events libmpv loses while a recording loads can leave it loading.
+  - The hold-back of an earlier recording's news is proven only with the fake libmpv.
+  - No test covers the joint between the loop and the window in `app/with_libmpv.rs`, nor the
+    scenario "Closing when the player does not answer" as a whole.
+  - `Closing` has one field left and could be folded into `Ran`.
+  - The test build of rc-platform prints `LNK4199: /DELAYLOAD:libmpv-2.dll ignored`.
+  - An `ffprobe` started by the opener thread is not stopped at close.
+  - New: if the window's thread is already stuck in a libmpv call when the user closes, the close
+    is never told and neither limit starts.
+  - New: a recording that decodes at first and cannot be decoded later still opens; a step there
+    may end the process as it did on the noise sample. Not reproduced.
+  - New: a large file whose decoder gives no frame may take a while to be refused. Not measured.
+  - New: `main` writes a failure to stderr after `run` has returned, without a limit.
