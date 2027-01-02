@@ -55,13 +55,11 @@ None.
 - F28, small leftovers: tidy work without a change. Its item on a file check that is not stopped
   when the window closes stays there.
 
-New follow-up candidates, for Kenny to approve or drop:
-
-- A failure that is lost with the player's other word: if the player refuses a file while RoughCut
-  misses what it says, the recording still stays loading. This change only covers a recording that
-  did load.
-- A file check that nobody waits for any more runs to its end: when a newer file was chosen, the
-  check of the older one is not stopped, it is only not used.
+- F31, a failure that is lost with the player's other word: if the player refuses a file while
+  RoughCut misses what it says, the recording still stays loading. This change only covers a
+  recording that did load.
+- F32, a file check that nobody waits for any more runs to its end: when a newer file was chosen,
+  the check of the older one is not stopped, it is only not used.
 
 ## Impact
 

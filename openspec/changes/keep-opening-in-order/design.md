@@ -34,8 +34,8 @@ See proposal.md for why. What shapes the approach:
 
 **Non-Goals:**
 
-- Stopping a check that nobody waits for any more.
-- Recovering a failure of a file that was lost among lost events (proposal, new candidates).
+- Stopping a check that nobody waits for any more (F32).
+- Recovering a failure of a file that was lost among lost events (F31).
 - Checking files one at a time. A slow check of an older file must not hold up a newer one.
 
 ## Decisions
