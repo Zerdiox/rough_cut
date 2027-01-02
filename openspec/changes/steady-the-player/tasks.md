@@ -113,12 +113,12 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   sends no waiting seek while the recording cannot be used; run them and see them fail, then make
   them pass in `crates/roughcut/ui/main.slint` and its wiring (no design section; spec, "Opening
   another while the first is moving"). Done when those tests and `cargo test -p roughcut` pass.
-- [ ] 3.7 Added after the whole-diff review, on Kenny's yes: the earlier recording's picture must
+- [x] 3.7 Added after the whole-diff review, on Kenny's yes: the earlier recording's picture must
   not be shown for the new one. In `crates/roughcut/src/app.rs`, with Slint's testing backend,
   write failing tests that the picture is not shown from the moment another recording is opened
   or gone back to until its first position arrives, and is shown from then on; run them and see
   them fail (design, "One loop for one recording after another, in rc-player").
-- [ ] 3.8 Make 3.7 pass in `crates/roughcut/ui/main.slint`, with as little as it takes. Done when
+- [x] 3.8 Make 3.7 pass in `crates/roughcut/ui/main.slint`, with as little as it takes. Done when
   3.7 and `cargo test -p roughcut` pass.
 - [ ] 3.9 Added on Kenny's yes: find out what the pinned libmpv does with a recording whose
   picture it cannot decode while its sound plays. Generate such a sample with FFmpeg beside the

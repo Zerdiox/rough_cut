@@ -30,6 +30,7 @@ export component MainWindow inherits Window {
     in property <[string]> about-lines;
     property <bool> about-is-shown;
     out property <bool> the-recording-can-be-used: root.stage == Stage.ready && root.a-recording-is-open && root.the-first-frame-is-shown && !root.about-is-shown;
+    out property <bool> the-picture-is-shown: root.a-recording-is-open && root.the-first-frame-is-shown && !root.about-is-shown;
     in property <bool> playing;
     in property <string> time: "00:00:00.000";
     in property <image> frame;
@@ -201,7 +202,7 @@ export component MainWindow inherits Window {
                 height: 100%;
                 source: root.frame;
                 image-fit: contain;
-                visible: root.a-recording-is-open && !root.about-is-shown;
+                visible: root.the-picture-is-shown;
             }
 
             if root.stage == Stage.getting-ready && !root.about-is-shown: VerticalLayout {

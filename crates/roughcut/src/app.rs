@@ -1385,6 +1385,74 @@ mod tests {
         libmpv_tells_its_position(window, 0, false);
     }
 
+    fn the_first_position_arrives(window: &MainWindow) {
+        put_in(
+            window,
+            ForTheWindow::Shown(ViewUpdate::Position {
+                time: Duration::ZERO,
+                a_newer_one_is_wanted: false,
+            }),
+        );
+    }
+
+    fn a_window_showing_the_picture_of_a_recording() -> MainWindow {
+        let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+        the_first_position_arrives(&window);
+        assert!(window.get_the_picture_is_shown());
+        window
+    }
+
+    fn assert_no_picture_is_shown_until_the_first_position_arrives(told: ForTheWindow) {
+        let window = a_window_showing_the_picture_of_a_recording();
+
+        put_in(&window, told);
+        put_in(
+            &window,
+            ForTheWindow::Shown(ViewUpdate::Transport { playing: false }),
+        );
+
+        assert!(!window.get_the_picture_is_shown());
+        the_first_position_arrives(&window);
+        assert!(window.get_the_picture_is_shown());
+    }
+
+    #[test]
+    fn when_another_recording_is_opened_no_picture_is_shown_until_its_first_position_arrives() {
+        assert_no_picture_is_shown_until_the_first_position_arrives(ForTheWindow::Opens(
+            TWO_MINUTES_AT_25_FRAMES,
+        ));
+    }
+
+    #[test]
+    fn when_a_recording_is_gone_back_to_no_picture_is_shown_until_its_first_position_arrives() {
+        assert_no_picture_is_shown_until_the_first_position_arrives(ForTheWindow::GoesBackTo(
+            TWO_MINUTES_AT_25_FRAMES,
+        ));
+    }
+
+    #[test]
+    fn with_no_recording_open_no_picture_is_shown() {
+        let (never_opened, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        assert!(!never_opened.get_the_picture_is_shown());
+
+        let window = a_window_showing_the_picture_of_a_recording();
+        put_in(&window, ForTheWindow::NothingIsOpen);
+
+        assert!(!window.get_the_picture_is_shown());
+    }
+
+    #[test]
+    fn while_about_is_shown_no_picture_is_shown() {
+        let window = a_window_showing_the_picture_of_a_recording();
+
+        the_one_labelled(&window, "About").mock_single_click(PointerEventButton::Left);
+        assert!(!window.get_the_picture_is_shown());
+
+        the_one_labelled(&window, "Back").mock_single_click(PointerEventButton::Left);
+        assert!(window.get_the_picture_is_shown());
+    }
+
     #[test]
     fn a_seek_that_waits_when_another_recording_is_opened_never_reaches_that_one() {
         let (window, commands) = a_minute_long_window_and_its_commands();
