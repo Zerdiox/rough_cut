@@ -37,14 +37,17 @@ None.
 - Playing backward with J, and faster with a second press of J or L, as Resolve does. Kenny
   decided on 2027-01-01 that a rough-cut tool does not need it as long as stepping back works.
 - F14, no automated check draws the real picture: open, to be explored with F20.
-- F16, F17 and F18, the close and the opening of another recording: resolved by
-  `steady-the-player`, which is built before this change.
+- F23, a seek test with the real player that failed once without a known cause: its own work.
+  Shift+arrows pressed quickly send seeks close together, which is what that test guards.
+- F25, a recording that is damaged further on: a held arrow key steps through such a part frame by
+  frame. What a step does there needs a real damaged recording to find out.
 
 New follow-up candidates, for Kenny to approve or drop:
 
 - Show in the window which key does what: nothing tells Azzey the keys exist unless someone
   tells him.
-- Ctrl+O to open a recording: the one control that stays pointer-only after this change.
+- Ctrl+O to open a recording: the one control that stays pointer-only after this change. It makes
+  choosing files in quick succession easier, which is what F29 is about.
 
 ## Impact
 

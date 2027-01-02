@@ -1,8 +1,8 @@
 # Tasks
 
 Groups 1 to 4 run one after the other, never in parallel: groups 1 and 2 both edit
-`crates/roughcut/ui/main.slint` and the tests in `crates/roughcut/src/app.rs`. The change is built
-after `steady-the-player` is merged, which takes the viewer's width out of the callbacks used here.
+`crates/roughcut/ui/main.slint` and the tests in `crates/roughcut/src/app.rs`. `steady-the-player`
+is merged, so the callbacks used here no longer take the viewer's width.
 
 ## 1. Keys that do what the controls do
 
@@ -24,10 +24,11 @@ after `steady-the-player` is merged, which takes the viewer's width out of the c
 - [ ] 1.4 Make 1.3 pass in `main.slint`. Done when 1.3 passes.
 - [ ] 1.5 In `app.rs`, write failing tests: after a click on Step forward, Space asks to play and
   asks for no second step; a held Space asks once; Space, K, L and the arrows ask nothing before a
-  recording is open, while the first frame is not shown yet, and while About is shown; Space on
-  the focused Open button still opens when no recording can be used; a key pressed with Ctrl or
-  Alt asks nothing. Run them and see which fail (design, "The window's root takes the playback
-  keys before any control" and "Only the arrow keys repeat").
+  recording is open, while the first frame is not shown yet, when nothing is open after a
+  recording failed, and while About is shown; Space on the focused Open button still opens when
+  no recording can be used; a key pressed with Ctrl or Alt asks nothing. Run them and see which
+  fail (design, "The window's root takes the playback keys before any control" and "Only the
+  arrow keys repeat").
 - [ ] 1.6 Make the failing tests of 1.5 pass in `main.slint`. Done when all of 1.5 pass and
   `cargo test -p roughcut` does.
 
@@ -42,9 +43,9 @@ after `steady-the-player` is merged, which takes the viewer's width out of the c
 - [ ] 2.2 Make 2.1 pass in `main.slint`, through `want-seek` and `playhead-time`. Done when 2.1
   passes and the tests of clicking and dragging the timeline still do.
 - [ ] 2.3 In `app.rs`, write failing tests: Home asks for a seek to zero and End for a seek to the
-  length, each once when held; neither asks anything while no recording can be used. Run them and
-  see them fail (design, "Each key calls what the matching control calls" and "Only the arrow keys
-  repeat").
+  length, each once when held; neither asks anything while no recording can be used, also when
+  nothing is open after a recording failed. Run them and see them fail (design, "Each key calls
+  what the matching control calls" and "Only the arrow keys repeat").
 - [ ] 2.4 Make 2.3 pass in `main.slint`. Done when 2.3 passes.
 - [ ] 2.5 In `crates/roughcut/src/without_a_window.rs`, with the real libmpv, write a test that a
   seek to the clip's length rests on its last frame and a seek to zero on its first, label and

@@ -34,8 +34,8 @@ do nothing while no recording can be used.
 - **THEN** the recording changes between playing and paused once, not again and again
 
 #### Scenario: No recording to use
-- **WHEN** the user presses Space or an arrow key before a recording is open, while one loads, or
-  while About is shown
+- **WHEN** the user presses Space or an arrow key before a recording is open, while one loads,
+  when nothing is open after a recording could not be opened, or while About is shown
 - **THEN** nothing plays, nothing moves and no message appears
 
 ### Requirement: Keys move along the recording

@@ -17,8 +17,8 @@ See proposal.md for why. What shapes the approach:
   the same pass as `key-pressed`, so only after the focused element has rejected the key
   (`FocusScope::key_event` in the pinned `i-slint-core`).
 - A key event says whether it is a repeat of a held key (`KeyEvent.repeat`).
-- This change is built after `steady-the-player`, which removes the viewer's width from the
-  playback callbacks.
+- `steady-the-player` is merged: the playback callbacks no longer take the viewer's width, and
+  `the-recording-can-be-used` is also false when nothing is open after a recording failed.
 
 ## Goals / Non-Goals
 
@@ -84,5 +84,11 @@ nothing, so a held Space does not flicker between playing and paused.
   with the real libmpv for steps a few milliseconds apart already covers the stepping itself.
 - [The timeline's scroll view or the zoom switch could want the arrow keys] → the capture takes
   them first while a recording can be used; scrolling the zoomed timeline stays with the pointer.
+- [Shift+arrows pressed quickly send seeks close together, the path of the seek test that failed
+  once without a known cause (F23)] → nothing in the player changes here. If a test of group 2
+  with the real libmpv fails, it is checked against F23 before anything in this change is altered.
+- [A held arrow steps frame by frame through a part of a recording that cannot be decoded (F25)]
+  → a step there may end RoughCut, as it did on a generated sample. This change does not make that
+  step safer, it only makes it easier to take.
 - [Keys by character, not by place on the keyboard] → K and L sit in the same places on the
   AZERTY and QWERTY layouts, and the other keys are not letters.
