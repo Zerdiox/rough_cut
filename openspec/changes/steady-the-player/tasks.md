@@ -75,7 +75,7 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 
 ## 3. One recording after another, and back
 
-- [ ] 3.1 In a new module of rc-player for the loop (`crates/rc-player/src/`, registered in
+- [x] 3.1 In a new module of rc-player for the loop (`crates/rc-player/src/`, registered in
   `lib.rs`), write failing tests with the fake libmpv and a scripted queue: a second recording
   asked for is served after the first; the window closing ends the loop; a recording that fails
   with nothing before it leaves nothing open and tells the window which file; a recording that
@@ -83,22 +83,22 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   frame where it stood and with its marks as they were; a return that fails too leaves nothing
   open and is not tried twice; no return is tried after libmpv shut down. Run them and see them
   fail (design, "One loop for one recording after another, in rc-player").
-- [ ] 3.2 Make 3.1 pass: write the loop, let `Ran` in `coordinator.rs` hand back the last position
+- [x] 3.2 Make 3.1 pass: write the loop, let `Ran` in `coordinator.rs` hand back the last position
   it knew and the marks, and let a recording be asked to show a frame other than its first by the
   coordinator's own exact seek once the first frame has landed, with no position shown before it.
   Done when 3.1 passes and a new test in `coordinator.rs` shows the exact seek and the held-back
   position.
-- [ ] 3.3 Move the window's wiring onto the loop: `serve_one_recording_after_another` and
+- [x] 3.3 Move the window's wiring onto the loop: `serve_one_recording_after_another` and
   `wait_for_a_recording` leave `crates/roughcut/src/app/with_libmpv.rs`, which hands the loop the
   newest probed recording and turns what the loop tells into window properties. Write first, with
   Slint's testing backend in `crates/roughcut/src/app.rs` or `with_libmpv.rs`, failing tests that
   a return keeps the could-not-be-opened message and keeps a recording open, while an open clears
   the message; run them and see them fail, then make them pass (design, "One loop for one recording
   after another, in rc-player"). Done when those tests and `cargo test -p roughcut` pass.
-- [ ] 3.4 Run the loop in `crates/roughcut/src/without_a_window.rs` in place of the single
+- [x] 3.4 Run the loop in `crates/roughcut/src/without_a_window.rs` in place of the single
   `coordinator::run`, and give `Windowless` a way to open another file. Done when every existing
   test in that file still passes.
-- [ ] 3.5 In `without_a_window.rs`, with the real libmpv, write tests that: the numbered clip
+- [x] 3.5 In `without_a_window.rs`, with the real libmpv, write tests that: the numbered clip
   opened again while it plays rests on frame 0, shown as not playing; opened again right after a
   seek that is still on its way, it rests on frame 0 with the label at 0; a file that is no video,
   given straight to the player after a seek to a frame in the middle, is told as not opened and
@@ -106,7 +106,7 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   row (`cargo test -p roughcut without_a_window`); a failure here goes back to group 2 or task 3.2
   (design, "News says which recording it is about" and "One loop for one recording after
   another, in rc-player").
-- [ ] 3.6 Added while building, found by the review of group 2: a seek the window still holds for
+- [x] 3.6 Added while building, found by the review of group 2: a seek the window still holds for
   the recording before must not reach the new one. In `crates/roughcut/src/app.rs`, with Slint's
   testing backend, write failing tests that when another recording is opened a seek that waits is
   forgotten, the playhead no longer stands at the time that was sought, and an answer to a seek

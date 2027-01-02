@@ -3,16 +3,18 @@ use rc_platform::mpv::{self, Commands, Event, Events, Format, PropertyData};
 use rc_player::Library;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Marks};
-use rc_player::coordinator::{self, Arrived, Carried, Recording, ViewUpdate};
+use rc_player::coordinator::{Arrived, ViewUpdate};
 use rc_player::counted::Counted;
 use rc_player::listener::Listening;
 use rc_player::player::{Looks, Player};
+use rc_player::recordings::{self, Playable, Told};
 use rc_player::timing::Timeline;
 use rc_player::volume::Volume;
 use rc_tools::ffmpeg::PictureSize;
 use rc_tools::folder;
 use rc_tools::sample::{self, Asked};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,15 +88,59 @@ struct Ended {
     counted: Counted,
 }
 
+#[derive(Debug, Clone)]
+struct FileWithMarks {
+    file: PathBuf,
+    timeline: Timeline,
+    marks: Marks,
+}
+
+impl Playable for FileWithMarks {
+    fn file(&self) -> &Path {
+        &self.file
+    }
+
+    fn timeline(&self) -> Timeline {
+        self.timeline
+    }
+
+    fn marks_when_opened(&self) -> Marks {
+        self.marks.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToldToTheWindow {
+    Opens(PathBuf),
+    GoesBackTo(PathBuf),
+    CouldNotBeOpened(PathBuf),
+    NothingIsOpen,
+    Shown(ViewUpdate),
+}
+
+impl From<Told<'_, FileWithMarks>> for ToldToTheWindow {
+    fn from(told: Told<'_, FileWithMarks>) -> Self {
+        match told {
+            Told::Opens(recording) => Self::Opens(recording.file.clone()),
+            Told::GoesBackTo(recording) => Self::GoesBackTo(recording.file.clone()),
+            Told::CouldNotBeOpened(recording) => Self::CouldNotBeOpened(recording.file.clone()),
+            Told::NothingIsOpen => Self::NothingIsOpen,
+            Told::Shown(update) => Self::Shown(update),
+        }
+    }
+}
+
 pub struct Windowless {
     ask: Option<SyncSender<Arrived>>,
     listening_until_the_coordinator_has_ended: Option<Listening>,
-    shown: Receiver<ViewUpdate>,
+    asked_for: Sender<FileWithMarks>,
+    shown: Receiver<ToldToTheWindow>,
     ended: Option<Receiver<Ended>>,
     playloop: PlayloopOfLibmpv,
-    timeline: Timeline,
+    numbered_clip: FileWithMarks,
     end_of_the_draggable_clip: Duration,
     label: Option<Duration>,
+    times_told_since_it_was_opened: Vec<Duration>,
     playing: Option<bool>,
     times_the_coordinator_was_asked_whether_it_keeps_up: u64,
     player_told_to_quit_once_its_coordinator_ended: Player,
@@ -126,9 +172,13 @@ impl Windowless {
         })
         .unwrap_or_else(|unstarted| panic!("this test needs libmpv: {unstarted}"));
         let looks = player.looks_for_tests();
-        let timeline = source.timeline();
-        let marks = Marks::made_up_for(source.length());
-        let end_of_the_draggable_clip = marks.clips()[CLIP_WITH_THE_DRAGGABLE_END].end;
+        let numbered_clip = FileWithMarks {
+            file: source.file().to_path_buf(),
+            timeline: source.timeline(),
+            marks: Marks::made_up_for(source.length()),
+        };
+        let end_of_the_draggable_clip =
+            numbered_clip.marks.clips()[CLIP_WITH_THE_DRAGGABLE_END].end;
         let (ask, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
         let listening = unheard
             .tell(ask.clone())
@@ -137,26 +187,21 @@ impl Windowless {
         let (tell_the_end, ended) = mpsc::sync_channel(1);
         let (tell_the_picture_can_be_drawn, picture_can_be_drawn) = mpsc::sync_channel(1);
         tell_the_picture_can_be_drawn.send(Ok(())).unwrap();
-        let recording = source.recording().to_path_buf();
+        let (asked_for, recordings_asked_for) = mpsc::channel();
         thread::spawn(move || {
-            let ran = coordinator::run(
+            let finished = recordings::serve_one_after_another(
                 &controls,
-                Recording {
-                    file: &recording,
-                    timeline,
-                    marks,
-                },
                 &picture_can_be_drawn,
                 &arrivals,
-                &mut Carried::default(),
-                |update| show.send(update),
+                || recordings_asked_for.try_iter().last(),
+                |told| show.send(ToldToTheWindow::from(told)),
             );
             let ended = Ended {
-                well: ran
-                    .ended
-                    .map(|_until_the_window_closed| ())
-                    .map_err(|stopped| stopped.to_string()),
-                counted: ran.counted,
+                well: finished.ended.map_err(|untold| untold.to_string()),
+                counted: finished
+                    .last_served
+                    .map(|last| last.counted)
+                    .unwrap_or_default(),
             };
             if tell_the_end.send(ended).is_err() {
                 eprintln!("nobody waited any longer for how the coordinator ended");
@@ -165,26 +210,58 @@ impl Windowless {
         let mut windowless = Self {
             ask: Some(ask),
             listening_until_the_coordinator_has_ended: Some(listening),
+            asked_for,
             shown,
             ended: Some(ended),
             playloop: PlayloopOfLibmpv::of(looks),
-            timeline,
+            numbered_clip,
             end_of_the_draggable_clip,
             label: None,
+            times_told_since_it_was_opened: Vec::new(),
             playing: None,
             times_the_coordinator_was_asked_whether_it_keeps_up: 0,
             player_told_to_quit_once_its_coordinator_ended: player,
         };
-        windowless.wait_until_the_recording_is_shown();
+        windowless.open_the_numbered_clip();
         windowless
     }
 
+    pub fn open_the_numbered_clip(&mut self) {
+        let numbered_clip = self.numbered_clip.clone();
+        let opens = ToldToTheWindow::Opens(numbered_clip.file.clone());
+        self.ask_to_open(numbered_clip);
+        self.wait_until_the_recording_is_shown_after(&[opens]);
+    }
+
+    pub fn open_what_will_not_play_and_go_back(&mut self, file: &Path) {
+        let told = [
+            ToldToTheWindow::CouldNotBeOpened(file.to_path_buf()),
+            ToldToTheWindow::GoesBackTo(self.numbered_clip.file.clone()),
+        ];
+        self.ask_to_open(FileWithMarks {
+            file: file.to_path_buf(),
+            ..self.numbered_clip.clone()
+        });
+        self.wait_until_the_recording_is_shown_after(&told);
+    }
+
+    fn ask_to_open(&self, recording: FileWithMarks) {
+        self.asked_for
+            .send(recording)
+            .expect("the coordinator ended before it was asked to open a recording");
+        self.put_in_the_queue(Arrived::Open);
+    }
+
     pub fn ask(&self, command: Command) {
+        self.put_in_the_queue(Arrived::Asked(command));
+    }
+
+    fn put_in_the_queue(&self, arrived: Arrived) {
         self.ask
             .as_ref()
             .expect("the coordinator is asked nothing after it was told to end")
-            .try_send(Arrived::Asked(command))
-            .unwrap_or_else(|unsent| panic!("the coordinator did not take a command: {unsent}"));
+            .try_send(arrived)
+            .unwrap_or_else(|unsent| panic!("the coordinator had no room: {unsent}"));
     }
 
     pub fn ask_for(&self, asked: Asked, frame: u64) {
@@ -197,7 +274,7 @@ impl Windowless {
 
     pub fn seek_to_rest_at_frame(&self, frame: u64) -> Command {
         Command::Seek {
-            to: self.timeline.frame_rate.time_of_frame(frame),
+            to: self.numbered_clip.timeline.frame_rate.time_of_frame(frame),
             sought: Sought::ToRestThere,
         }
     }
@@ -219,7 +296,7 @@ impl Windowless {
         Shown {
             frame_of_the_label: self
                 .label
-                .map(|label| self.timeline.frame_rate.frame_nearest(label)),
+                .map(|label| self.numbered_clip.timeline.frame_rate.frame_nearest(label)),
             number_in_the_picture: self.number_in_the_picture(),
         }
     }
@@ -227,6 +304,11 @@ impl Windowless {
     pub fn is_shown_as_playing(&mut self) -> Option<bool> {
         self.see_what_the_window_was_shown_so_far();
         self.playing
+    }
+
+    pub fn times_told_since_it_was_opened(&mut self) -> &[Duration] {
+        self.see_what_the_window_was_shown_so_far();
+        &self.times_told_since_it_was_opened
     }
 
     pub fn times_the_coordinator_was_asked_whether_it_keeps_up(&self) -> u64 {
@@ -243,6 +325,9 @@ impl Windowless {
             .expect("the coordinator did not end though nothing can ask it anything any more");
         if let Err(stopped) = ended.well {
             panic!("the coordinator stopped by itself: {stopped}");
+        }
+        while let Ok(told) = self.shown.try_recv() {
+            self.see(&told);
         }
         ended.counted
     }
@@ -266,11 +351,13 @@ impl Windowless {
         sample::frame_number_in(&screenshot.rgba, picture)
     }
 
-    fn wait_until_the_recording_is_shown(&mut self) {
+    fn wait_until_the_recording_is_shown_after(&mut self, expected: &[ToldToTheWindow]) {
         let waited_until = Instant::now() + LONGEST_WAIT_FOR_LIBMPV;
+        for expected in expected {
+            while self.see_the_next_before(waited_until, "opening the recording") != *expected {}
+        }
         while self.label.is_none() {
-            let update = self.next_update_before(waited_until, "showing the recording");
-            self.see(&update);
+            self.see_the_next_before(waited_until, "showing the recording");
         }
         self.wait_until_libmpv_and_its_coordinator_rest();
     }
@@ -313,13 +400,14 @@ impl Windowless {
     }
 
     pub fn length_of_the_clip(&self) -> Duration {
-        self.timeline
+        self.numbered_clip
+            .timeline
             .frame_rate
-            .time_of_frame(self.timeline.last_frame + 1)
+            .time_of_frame(self.numbered_clip.timeline.last_frame + 1)
     }
 
     pub fn time_of_frame(&self, frame: u64) -> Duration {
-        self.timeline.frame_rate.time_of_frame(frame)
+        self.numbered_clip.timeline.frame_rate.time_of_frame(frame)
     }
 
     fn libmpv_seeks(&self) -> bool {
@@ -335,18 +423,23 @@ impl Windowless {
             to: self.end_of_the_draggable_clip,
         });
         loop {
-            let update = self.next_update_before(waited_until, "answering the drag of a clip end");
-            self.see(&update);
-            if matches!(update, ViewUpdate::ClipDragged { .. }) {
+            let told = self.see_the_next_before(waited_until, "answering the drag of a clip end");
+            if matches!(told, ToldToTheWindow::Shown(ViewUpdate::ClipDragged { .. })) {
                 return;
             }
         }
     }
 
-    fn next_update_before(&self, waited_until: Instant, what: &str) -> ViewUpdate {
+    fn see_the_next_before(&mut self, waited_until: Instant, what: &str) -> ToldToTheWindow {
+        let told = self.next_told_before(waited_until, what);
+        self.see(&told);
+        told
+    }
+
+    fn next_told_before(&self, waited_until: Instant, what: &str) -> ToldToTheWindow {
         let left = waited_until.saturating_duration_since(Instant::now());
         match self.shown.recv_timeout(left) {
-            Ok(update) => update,
+            Ok(told) => told,
             Err(RecvTimeoutError::Timeout) => {
                 panic!("the coordinator took longer than 20 s over {what}")
             }
@@ -359,7 +452,7 @@ impl Windowless {
     fn see_what_the_window_was_shown_so_far(&mut self) {
         loop {
             match self.shown.try_recv() {
-                Ok(update) => self.see(&update),
+                Ok(told) => self.see(&told),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     panic!("the coordinator ended while its window was still looked at")
@@ -368,20 +461,31 @@ impl Windowless {
         }
     }
 
-    fn see(&mut self, update: &ViewUpdate) {
+    fn see(&mut self, told: &ToldToTheWindow) {
+        match told {
+            ToldToTheWindow::Opens(_) | ToldToTheWindow::GoesBackTo(_) => {
+                self.label = None;
+                self.times_told_since_it_was_opened.clear();
+            }
+            ToldToTheWindow::CouldNotBeOpened(_) => {}
+            ToldToTheWindow::NothingIsOpen => panic!("nothing is open any more"),
+            ToldToTheWindow::Shown(update) => self.see_the_update(update),
+        }
+    }
+
+    fn see_the_update(&mut self, update: &ViewUpdate) {
         match update {
             ViewUpdate::Position {
                 time,
-                a_newer_one_is_wanted: false,
-            } => self.label = Some(*time),
-            ViewUpdate::Transport { playing } => self.playing = Some(*playing),
-            ViewUpdate::Position {
-                a_newer_one_is_wanted: true,
-                ..
+                a_newer_one_is_wanted,
+            } => {
+                self.times_told_since_it_was_opened.push(*time);
+                if !a_newer_one_is_wanted {
+                    self.label = Some(*time);
+                }
             }
-            | ViewUpdate::SeekTaken
-            | ViewUpdate::Marks { .. }
-            | ViewUpdate::ClipDragged { .. } => {}
+            ViewUpdate::Transport { playing } => self.playing = Some(*playing),
+            ViewUpdate::SeekTaken | ViewUpdate::Marks { .. } | ViewUpdate::ClipDragged { .. } => {}
         }
     }
 }
@@ -420,6 +524,7 @@ mod tests {
     use rc_player::volume::Volume;
     use rc_tools::folder;
     use rc_tools::sample::{self, Asked, FRAMES_ASKED_FOR, LAST_NUMBERED_FRAME};
+    use std::fs;
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -859,6 +964,87 @@ mod tests {
                 .number_in_the_picture
                 .is_some_and(|frame| frame < 300),
             "{from_the_beginning:?}"
+        );
+    }
+
+    const ROUNDS_OF_OPENING_DURING_A_SEEK: u64 = 20;
+
+    fn rests_on_frame_0_and_was_never_elsewhere(player: &mut Windowless, when: &str) {
+        let shown = player.shown_at_rest();
+        assert!(shown.is_frame(0), "{when}: {shown:?}");
+        assert_eq!(player.is_shown_as_playing(), Some(false), "{when}");
+        let times_told = player.times_told_since_it_was_opened();
+        assert!(
+            times_told.iter().all(Duration::is_zero),
+            "{when}: {times_told:?}"
+        );
+    }
+
+    #[test]
+    fn a_recording_opened_while_another_plays_rests_on_its_first_frame_and_does_not_play() {
+        let mut player = Windowless::on_the_numbered_clip();
+        player.ask(Command::Play);
+        let waited_until = Instant::now() + Duration::from_secs(15);
+        let mut shown = player.shown_now();
+        while !(shown.frame_of_the_label > Some(0) && player.is_shown_as_playing() == Some(true)) {
+            assert!(
+                Instant::now() < waited_until,
+                "the recording was not shown to play: {shown:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+            shown = player.shown_now();
+        }
+
+        player.open_the_numbered_clip();
+
+        rests_on_frame_0_and_was_never_elsewhere(&mut player, "just opened");
+        thread::sleep(Duration::from_millis(400));
+        rests_on_frame_0_and_was_never_elsewhere(&mut player, "a moment later");
+    }
+
+    #[test]
+    fn a_recording_opened_while_a_seek_in_another_is_on_its_way_rests_on_its_first_frame() {
+        let mut player = Windowless::on_the_numbered_clip();
+
+        for round in 0..ROUNDS_OF_OPENING_DURING_A_SEEK {
+            let sought = 3400 - 160 * round;
+            let milliseconds_later = round * 2;
+            player.ask(Windowless::seek_while_dragging_to(
+                player.time_of_frame(sought / 2),
+            ));
+            player.ask(player.seek_to_rest_at_frame(sought));
+            thread::sleep(Duration::from_millis(milliseconds_later));
+
+            player.open_the_numbered_clip();
+
+            rests_on_frame_0_and_was_never_elsewhere(
+                &mut player,
+                &format!("{milliseconds_later} ms after a seek to frame {sought}"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_will_not_play_brings_the_recording_before_it_back_on_the_frame_it_stood_on() {
+        let stood_on = 1234;
+        let no_video = sample::folder().join("no-video-whatever-its-name-says.mp4");
+        fs::write(&no_video, "These are notes and no video.").unwrap();
+        let mut player = Windowless::on_the_numbered_clip();
+        player.ask(player.seek_to_rest_at_frame(stood_on));
+        assert!(player.shown_at_rest().is_frame(stood_on));
+
+        player.open_what_will_not_play_and_go_back(&no_video);
+
+        let back = player.shown_at_rest();
+        assert!(back.is_frame(stood_on), "{back:?}");
+        assert_eq!(player.is_shown_as_playing(), Some(false));
+        let time_it_stood_at = player.time_of_frame(stood_on);
+        let times_told = player.times_told_since_it_was_opened();
+        assert!(
+            times_told
+                .iter()
+                .all(|told| told.abs_diff(time_it_stood_at) < Duration::from_millis(1)),
+            "{times_told:?}"
         );
     }
 

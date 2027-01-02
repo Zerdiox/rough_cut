@@ -12,6 +12,7 @@ pub mod options;
 pub mod outbox;
 pub mod picture;
 pub mod player;
+pub mod recordings;
 pub mod redraw;
 pub mod timing;
 pub mod volume;

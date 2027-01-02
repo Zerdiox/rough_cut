@@ -56,7 +56,7 @@ export component MainWindow inherits Window {
     property <bool> sought-while-dragging;
     property <bool> the-picture-sought-is-awaited;
     property <bool> the-strip-is-dragged;
-    property <duration> playhead-time: strip-pointer.pressed || self.the-picture-sought-is-awaited ? self.time-sought : self.position;
+    property <duration> playhead-time: self.the-strip-is-dragged || self.the-picture-sought-is-awaited ? self.time-sought : self.position;
 
     property <bool> a-drag-is-unanswered;
     property <bool> a-drag-waits;
@@ -76,8 +76,16 @@ export component MainWindow inherits Window {
         }
     }
 
+    public function forget-what-was-sought() {
+        self.a-seek-is-unanswered = false;
+        self.a-seek-waits = false;
+        self.sought-while-dragging = false;
+        self.the-picture-sought-is-awaited = false;
+        self.the-strip-is-dragged = false;
+    }
+
     function send-the-newest-seek() {
-        if (self.seek(self.time-sought, self.sought-while-dragging)) {
+        if (self.the-recording-can-be-used && self.seek(self.time-sought, self.sought-while-dragging)) {
             self.a-seek-waits = false;
             self.a-seek-is-unanswered = true;
         }
@@ -122,7 +130,7 @@ export component MainWindow inherits Window {
 
     Timer {
         interval: 20ms;
-        running: root.a-seek-waits && !root.a-seek-is-unanswered;
+        running: root.the-recording-can-be-used && root.a-seek-waits && !root.a-seek-is-unanswered;
         triggered => {
             root.send-the-newest-seek();
         }
@@ -373,7 +381,7 @@ export component MainWindow inherits Window {
                         }
                     }
                     moved => {
-                        if (self.pressed) {
+                        if (root.the-strip-is-dragged) {
                             self.seek-to-the-pointer();
                         }
                     }
