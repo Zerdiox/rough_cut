@@ -2,18 +2,17 @@
 
 ## State
 
-Written: 2027-01-02 after d6a4bc0
+Written: 2027-01-02 after a71b567
 Goal: build the change with sub-agents and get a pull request ready against `main`
 Uncommitted: none
 In progress: none
 Next:
-1. Task 5.2, the manual check in the real window, with Kenny's go and Kenny at the screen. Beside
-   what the task lists, look at: a healthy recording still opens (the question about the picture
-   has only run without a video output); the black moment at every open, and whether the earlier
-   picture flashes for one redraw; a close in time still writes the close-timings and summary
-   lines.
-2. Group 6: the quick fixes 6.3 to 6.6, Kenny's answers on the follow-up candidates in the newest
-   Log entry, then the archive on this branch.
+1. Every task in `tasks.md` is ticked. What is left needs Kenny's go, which he has not given yet:
+   a read-only agent reads the whole diff against the delta spec and the design (the commits
+   98cfe80, 7e04267 and d6a4bc0 were never read that way), then the gate, closing this note, and
+   `/openspec-archive-change` with "Sync now" on this branch.
+2. After the archive is committed and pushed: mark pull request 2 ready for review, on Kenny's
+   go. Only Kenny merges.
 
 ## Log
 
@@ -133,3 +132,21 @@ Next:
     may end the process as it did on the noise sample. Not reproduced.
   - New: a large file whose decoder gives no frame may take a while to be refused. Not measured.
   - New: `main` writes a failure to stderr after `run` has returned, without a limit.
+
+### 2027-01-02, task 5.2 and the follow-up harvest
+- Kenny's go: run the manual check; then tick 5.2, have a sub-agent build the quick fixes, and
+  record the follow-ups except one. His go did not name the whole-diff review, the archive or
+  marking the pull request ready, so none of those was started.
+- Commits: e6bf411 (5.2 and the follow-ups F23 to F28), a71b567 (the quick fixes 6.3 to 6.6).
+- Checked: task 5.2, run by Kenny in the real window. In his words everything worked as expected;
+  he saw no flash of the earlier picture and the black moment is fine. Seen by the coordinating
+  session: exit code 0, no RoughCut process left, everything ended 46 ms after the window stopped
+  running, the close-timings and summary lines written, nothing refused and no other line on
+  stderr.
+- Checked: `cargo xtask gate` green before a71b567, with 546 tests. Each of the three new checks
+  was seen by the builder to fail against the code broken on purpose.
+- Decided: the candidate "a seek or a clip-end drag held for the earlier recording can reach the
+  new one" is not recorded, on Kenny's word: he did not see it happen. The other candidates are
+  F23 to F28; Next ID is F29.
+- Not checked: the quick fixes were not read by the `rust-pitfall-reviewer` agent; they are test
+  code, read by the coordinating session.
