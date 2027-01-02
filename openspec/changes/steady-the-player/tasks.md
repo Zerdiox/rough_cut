@@ -113,6 +113,28 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   sends no waiting seek while the recording cannot be used; run them and see them fail, then make
   them pass in `crates/roughcut/ui/main.slint` and its wiring (no design section; spec, "Opening
   another while the first is moving"). Done when those tests and `cargo test -p roughcut` pass.
+- [ ] 3.7 Added after the whole-diff review, on Kenny's yes: the earlier recording's picture must
+  not be shown for the new one. In `crates/roughcut/src/app.rs`, with Slint's testing backend,
+  write failing tests that the picture is not shown from the moment another recording is opened
+  or gone back to until its first position arrives, and is shown from then on; run them and see
+  them fail (design, "One loop for one recording after another, in rc-player").
+- [ ] 3.8 Make 3.7 pass in `crates/roughcut/ui/main.slint`, with as little as it takes. Done when
+  3.7 and `cargo test -p roughcut` pass.
+- [ ] 3.9 Added on Kenny's yes: find out what the pinned libmpv does with a recording whose
+  picture it cannot decode while its sound plays. Generate such a sample with FFmpeg beside the
+  other test samples (one `ffprobe` accepts as video), and in
+  `crates/roughcut/src/without_a_window.rs`, with the real libmpv, open it and ask for play,
+  pause, a seek and a step. Report what is answered and what is left waiting before building
+  anything; if no such sample can be made, stop and say so (design, "A picture that cannot be
+  decoded").
+- [ ] 3.10 By what 3.9 showed, and by Kenny's rule (sound only if it is easy, a message
+  otherwise): either keep the sound-only playing and hold it with the test of 3.9, or write
+  failing tests with the fake libmpv in `crates/rc-player/src/coordinator.rs` that a recording
+  libmpv has no picture for is stopped as a file that will not play, see them fail, and make them
+  pass through the `Libmpv` trait, `player.rs` and `commands.rs`, with a real-libmpv test in
+  `without_a_window.rs` that the sample is told as not opened and the recording before it comes
+  back (design, "A picture that cannot be decoded"). Done when those tests and
+  `cargo test --workspace` pass.
 
 ## 4. The close never waits without a limit
 
@@ -145,6 +167,25 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   `coordinator.rs`, `Libmpv::volume` from the trait and from `player.rs`, and the `volume`
   property name from `commands.rs` (design, "The close never waits without a limit"). Done when
   those tests pass and a search for `fn volume` in `crates/rc-player` finds nothing.
+- [x] 4.8 Added after the whole-diff review, on Kenny's yes: in `crates/rc-platform/src/`, write a
+  failing test that a process asked to end at once is gone with the exit code it was given,
+  without running what an ordinary exit runs; the test starts its own test binary again as a
+  child and opens no window. Run it and see it fail, then make it pass with Windows's
+  `TerminateProcess` behind a safe function (design, "The close never waits without a limit").
+- [x] 4.9 In `crates/roughcut/src/app/`, write failing tests of the watchdog as a function of its
+  own, with the ending passed in: told of the close and not ended within the limit, it ends
+  RoughCut once; ended in time, it does not; never told of the close, it does not. Run them and
+  see them fail (design, "The close never waits without a limit").
+- [x] 4.10 Make 4.9 pass and use it in `run` in `crates/roughcut/src/app/with_libmpv.rs`: both
+  places that tell of the close (`AskedByTheWindow` in `app.rs`, the picture's teardown) also
+  start the watchdog's count, and past 4.5 seconds it writes one line to stderr and ends the
+  process through 4.8. Done when 4.9 passes, the close-timings line is still written on a close
+  in time, and `cargo test --workspace` passes.
+- [x] 4.11 Added while building 4.10, on Kenny's yes: when the 4-second wait for the coordinator's
+  thread gives up, `run` in `crates/roughcut/src/app/with_libmpv.rs` writes the failure to stderr
+  and ends the process through 4.8, in place of returning it to `main`. No test can run this
+  without ending its own process; the test of 4.5 still holds the wait itself (design, "The close
+  never waits without a limit"). Done when `cargo test --workspace` passes.
 
 ## 5. Checks in the app's window
 

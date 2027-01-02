@@ -1,9 +1,10 @@
+mod ending;
+mod watchdog;
 mod with_libmpv;
 
 use crate::arguments::Arguments;
 use crate::ui::{MainWindow, TimelineClip, TimelineMarker};
 use rc_player as mpv;
-use rc_player::arrivals::Close;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Clip, Colour, Marker};
 use rc_player::coordinator::{Arrived, ViewUpdate};
@@ -34,6 +35,8 @@ pub enum Error {
     WindowUnreachable(#[from] slint::EventLoopError),
     #[error("the thread that listens to libmpv could not be started: {0}")]
     ListenerNotStarted(io::Error),
+    #[error("the thread that ends RoughCut when it does not end in time could not be started: {0}")]
+    WatchdogNotStarted(io::Error),
     #[error("{0}")]
     CouldNotGetReady(String),
     #[error("the coordinator thread panicked")]
@@ -93,6 +96,23 @@ fn first_failure(
     first.map_or(Ok(()), Err)
 }
 
+fn told_as_a_later_failure(later: &Error) -> String {
+    format!("also failed: {later}")
+}
+
+fn every_failure(
+    ran: Result<(), slint::PlatformError>,
+    played: Result<(), Error>,
+    hidden: Result<(), slint::PlatformError>,
+) -> String {
+    let mut told = Vec::new();
+    let first = first_failure(ran, played, hidden, |later| {
+        told.push(told_as_a_later_failure(&later));
+    });
+    told.extend(first.err().map(|first| first.to_string()));
+    told.join("\n")
+}
+
 #[derive(Debug, Clone, Copy)]
 struct CloseTimings {
     run_returned_at: Instant,
@@ -147,17 +167,24 @@ fn time_of(milliseconds: i64) -> Duration {
 
 struct AskedByTheWindow {
     queue: SyncSender<Arrived>,
-    close: Close,
+    tell_that_the_window_closes: Box<dyn Fn()>,
 }
 
 impl Drop for AskedByTheWindow {
     fn drop(&mut self) {
-        self.close.tell();
+        (self.tell_that_the_window_closes)();
     }
 }
 
-fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>, close: Close) {
-    let commands = Rc::new(AskedByTheWindow { queue, close });
+fn send_what_the_window_asks(
+    window: &MainWindow,
+    queue: SyncSender<Arrived>,
+    tell_that_the_window_closes: impl Fn() + 'static,
+) {
+    let commands = Rc::new(AskedByTheWindow {
+        queue,
+        tell_that_the_window_closes: Box::new(tell_that_the_window_closes),
+    });
     let sending = |command: Command| {
         let commands = Rc::clone(&commands);
         move || send_or_quit(&commands.queue, command)
@@ -328,9 +355,9 @@ fn colour_of(colour: Colour) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseTimings, Error, ForTheWindow, LengthAndFrames, colour_of, first_failure, put_in,
-        put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
-        show_until_closed,
+        CloseTimings, Error, ForTheWindow, LengthAndFrames, colour_of, every_failure,
+        first_failure, put_in, put_the_dragged_clip_in, put_the_marks_in, put_the_position_in,
+        send_what_the_window_asks, show_until_closed,
     };
     use crate::ui::{MainWindow, Palette, Stage, TimelineClip};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
@@ -384,7 +411,7 @@ mod tests {
 
     fn command_stream(window: &MainWindow) -> Asked {
         let (queue, close, arrivals) = arrivals::queue();
-        send_what_the_window_asks(window, queue, close);
+        send_what_the_window_asks(window, queue, move || close.tell());
         Asked(arrivals)
     }
 
@@ -717,6 +744,28 @@ mod tests {
             "{reported:?}"
         );
         assert_eq!(later, NO_FAILURES);
+    }
+
+    #[test]
+    fn every_failure_is_told_on_a_line_of_its_own_and_the_first_one_last() {
+        assert_eq!(
+            every_failure(
+                Err(could_not("run")),
+                Err(Error::CoordinatorPanicked),
+                Err(could_not("hide")),
+            ),
+            "also failed: the coordinator thread panicked\n\
+             also failed: the window could not be hidden: hide\n\
+             the window could not be shown: run"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_stands_alone_is_told_as_the_only_line() {
+        assert_eq!(
+            every_failure(Ok(()), Err(Error::CoordinatorPanicked), Ok(())),
+            "the coordinator thread panicked"
+        );
     }
 
     #[test]
@@ -1461,7 +1510,7 @@ mod tests {
         let window = window_without_a_screen();
         let (queue, close, arrivals) = arrivals::queue();
         let the_listener_still_has_the_queue = queue.clone();
-        send_what_the_window_asks(&window, queue, close);
+        send_what_the_window_asks(&window, queue, move || close.tell());
 
         drop(window);
 

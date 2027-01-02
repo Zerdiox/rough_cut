@@ -1,6 +1,10 @@
+use super::ending::tell_and_end_roughcut_at_once;
+use super::watchdog::{
+    end_when_still_running_after_the_close, tells_the_watchdog_and_the_coordinator,
+};
 use super::{
-    CloseTimings, Error, ForTheWindow, LengthAndFrames, first_failure, milliseconds_of, put_in,
-    send_what_the_window_asks, show_until_closed,
+    CloseTimings, Error, ForTheWindow, LengthAndFrames, every_failure, first_failure,
+    milliseconds_of, put_in, send_what_the_window_asks, show_until_closed, told_as_a_later_failure,
 };
 use crate::about;
 use crate::arguments::Arguments;
@@ -34,6 +38,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const LONGEST_WAIT_FOR_THE_PLAYER: Duration = Duration::from_secs(4);
+const LONGEST_RUN_AFTER_THE_CLOSE: Duration = Duration::from_millis(4500);
 const SHARES_OF_GETTING_READY_TOLD: f32 = 100.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -53,6 +58,9 @@ fn summary_line(drawn: &Drawn, told_at_the_end: ToldAtTheEnd) -> String {
 }
 
 pub fn run(arguments: Arguments) -> Result<(), Error> {
+    let (_watched_until_run_returns, tells_the_watchdog) =
+        end_when_still_running_after_the_close(LONGEST_RUN_AFTER_THE_CLOSE, end_what_still_runs)
+            .map_err(Error::WatchdogNotStarted)?;
     BackendSelector::new()
         .require_opengl()
         .select()
@@ -64,15 +72,16 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     let drawn = Rc::new(Drawn::default());
     let (queue, close, arrivals) = arrivals::queue();
     let player_once_started = Arc::new(OnceLock::new());
-    let told_before_the_picture_is_torn_down = close.clone();
+    let tell_that_the_window_closes =
+        tells_the_watchdog_and_the_coordinator(tells_the_watchdog, close);
     let (picture, picture_can_be_drawn) = Picture::in_the_viewer_of(
         &window,
         Arc::clone(&player_once_started),
         Rc::clone(&drawn),
-        move || told_before_the_picture_is_torn_down.tell(),
+        tell_that_the_window_closes.clone(),
     );
     opengl::draw_with_the_window(window.window(), picture)?;
-    send_what_the_window_asks(&window, queue.clone(), close);
+    send_what_the_window_asks(&window, queue.clone(), tell_that_the_window_closes);
     let (probed, sources) = mpsc::channel();
     let opener = Opener {
         tools_once_ready: Arc::new(OnceLock::new()),
@@ -114,10 +123,13 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
         })?;
     let shown = show_until_closed(window);
     drop(window_is_open);
-    let tell_of_a_later_failure = |later: Error| eprintln!("also failed: {later}");
+    let tell_of_a_later_failure = |later: Error| eprintln!("{}", told_as_a_later_failure(&later));
     let waited_until = shown.run_returned_at + LONGEST_WAIT_FOR_THE_PLAYER;
     let (worked, work_finished_at) = match handed_over_before(waited_until, &handed_over) {
         Ok(handed_over) => handed_over,
+        Err(unended @ Error::PlayerDidNotEnd) => {
+            tell_and_end_roughcut_at_once(every_failure(shown.ran, Err(unended), shown.hidden))
+        }
         Err(unended) => {
             return first_failure(
                 shown.ran,
@@ -145,6 +157,12 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
         worked.ended,
         shown.hidden,
         tell_of_a_later_failure,
+    )
+}
+
+fn end_what_still_runs() {
+    tell_and_end_roughcut_at_once(
+        "RoughCut did not end in time after the window closed, so it is ended now".to_owned(),
     )
 }
 

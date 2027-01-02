@@ -102,11 +102,31 @@ landed and before any position is shown. That path is already proven frame-exact
 `without_a_window.rs`. The window is told of a return separately from an open, because an open
 clears the could-not-be-opened message (`show_that_it_is_open`) and a return must leave it.
 
+The window shows no picture from the moment a recording is opened or gone back to until its first
+position arrives (`ui/main.slint`): the texture still holds the last frame of the recording before,
+which is not the new one's. The viewer is black for that moment.
+
 Alternatives: `loadfile`'s options argument takes `start=<seconds>` and would avoid drawing frame
 0 for a moment, but how exact that start is depends on libmpv's default seek rule, which no test
 here covers; it can replace the seek later if the moment is noticed. Loading the new file in a
 second core first, and letting go of the open one only when it plays, costs a second player per
 open for a case not seen in practice.
+
+### A picture that cannot be decoded
+
+mpv's manual says a file whose picture cannot be set up plays on with its sound alone, unless
+`stop-playback-on-init-failure` is set. That switch is not used: it also stops a recording whose
+sound cannot be set up, which on a PC without a working sound device is every recording.
+
+What the pinned build does with such a file is first seen with the real libmpv, on a sample
+generated for it (`without_a_window.rs`). Then one of two:
+
+- If play, pause, a seek and a step are all answered, the recording plays with its sound and a
+  black viewer, and a test holds that.
+- If anything is left waiting, the recording is a file that will not play: once its start is
+  heard, the coordinator asks libmpv through the `Libmpv` trait (rc-player) whether it has a
+  picture for it, and with none it stops as a failed file does. The loop then tells the window and
+  goes back, with nothing new in it.
 
 ### The close never waits without a limit
 
@@ -118,9 +138,25 @@ open for a case not seen in practice.
   because the coordinator must read it and the toolkit is not involved.
 - **Waiting for the coordinator's thread** (`roughcut`, `with_libmpv.rs`): the thread hands its
   result over a channel, and `run` waits for it until 4 seconds after the window stopped running.
-  Past that it writes one line to stderr and returns an error; `main` returns, and the process
-  ending takes the stuck thread with it. The player and the listener are owned by that thread in
-  this case and are not touched. Four seconds leaves a second to leave within the spec's five.
+  Past that it writes the failure to stderr and ends the process at once, the way the watchdog
+  below does and for the same reason: an ordinary exit unloads libmpv, and the unload can wait on
+  what is stuck. The player and the listener are owned by that thread in this case and are not
+  touched. Four seconds leaves a second to leave within the spec's five.
+- **A watchdog for what the window's thread itself waits on** (`roughcut`, beside
+  `with_libmpv.rs`; the ending in rc-platform): the wait above starts only when the window has
+  stopped running, and before that the window's thread frees libmpv's render context
+  (`Leaving::free_the_render_context` in `crates/roughcut/src/picture.rs`), which waits for the
+  core without a limit. So a thread of its own starts counting when the close is told, from
+  either place that tells it. If RoughCut still runs 4.5 seconds later, it writes one line to
+  stderr and ends the process. Half a second more than the wait above lets that one end first and
+  tell its failures when the window's own teardown was quick, and stays within the spec's five;
+  after a slow teardown the watchdog is first, and the process ends the same way. The process is
+  ended with Windows's `TerminateProcess`, not an ordinary exit: an exit unloads libmpv first, and
+  the unload can wait on the very thing that is stuck. The call is a Windows call, so it lives in
+  rc-platform behind a safe function; the watchdog takes the ending as a parameter, which lets its
+  tests run without ending anything. What is written to stderr before the ending is given a tenth
+  of a second, since a stderr nobody reads must not hold the process either. A thread and a timed
+  wait need no library.
 - **Waiting for the listener's thread** (rc-player, `listener.rs`): the thread says when it ends,
   and `Listening::drop` waits for that for a limited time before it joins; past it, a line on
   stderr and the thread is left behind. This also ends the one hang the test harness could have:
@@ -153,8 +189,8 @@ This comes first because it shrinks the commands and the tests that every later 
   between] → the start is news in the queue, read only after the coordinator has its id; nothing is
   lost.
 - [Going back draws the earlier recording's first frame for a moment before the frame it stood on]
-  → the time and the controls stay hidden until the right frame has landed; `start=` is the way out
-  if it is noticed.
+  → the picture is not shown and the controls cannot be used until the right frame has landed,
+  while the time reads 00:00:00.000; `start=` is the way out if it is noticed.
 - [A close that hits the limit leaves libmpv without its quit] → the process ends anyway, and
   Windows takes back what it held; the stderr line says it happened.
 - [Four seconds could cut a slow but healthy close] → closes measured so far took about 30 ms, and
