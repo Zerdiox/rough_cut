@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 const LONGEST_WAIT_FOR_LIBMPV: Duration = Duration::from_secs(20);
 const TIME_BETWEEN_LOOKS_AT_A_SEEK_ON_ITS_WAY: Duration = Duration::from_millis(1);
+const NOTHING_IS_LOADED: &str = "idle-active";
 const TURNS_ASKED_OF_THE_PLAYLOOP: &str = "user-data/roughcut-turns-asked-of-the-playloop";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,6 +174,12 @@ fn answered_within<T: Send + 'static>(
 
 impl Windowless {
     pub fn on_the_numbered_clip() -> Self {
+        let mut windowless = Self::with_nothing_open();
+        windowless.open_the_numbered_clip();
+        windowless
+    }
+
+    pub fn with_nothing_open() -> Self {
         let source = Source::open(&sample::tools(), sample::numbered_frames_clip())
             .expect("the numbered clip could not be probed, which needs FFmpeg");
         let (player, controls, unheard) = within("starting", || {
@@ -218,7 +225,7 @@ impl Windowless {
                 eprintln!("nobody waited any longer for how the coordinator ended");
             }
         });
-        let mut windowless = Self {
+        Self {
             ask: Some(ask),
             close,
             listening_until_the_coordinator_has_ended: Some(listening),
@@ -233,9 +240,7 @@ impl Windowless {
             playing: None,
             times_the_coordinator_was_asked_whether_it_keeps_up: 0,
             player_told_to_quit_once_its_coordinator_ended: Some(player),
-        };
-        windowless.open_the_numbered_clip();
-        windowless
+        }
     }
 
     pub fn open_the_numbered_clip(&mut self) {
@@ -255,6 +260,52 @@ impl Windowless {
             ..self.numbered_clip.clone()
         });
         self.wait_until_the_recording_is_shown_after(&told);
+    }
+
+    pub fn open_what_will_not_play_with_nothing_open_before(&mut self, file: &Path) {
+        self.ask_to_open(FileWithMarks {
+            file: file.to_path_buf(),
+            ..self.numbered_clip.clone()
+        });
+        let waited_until = Instant::now() + LONGEST_WAIT_FOR_LIBMPV;
+        let mut told = Vec::new();
+        while told.last() != Some(&ToldToTheWindow::NothingIsOpen) {
+            let next = self.next_told_before(waited_until, "telling that nothing is open");
+            if !matches!(
+                next,
+                ToldToTheWindow::Shown(ViewUpdate::Marks { .. } | ViewUpdate::Transport { .. })
+            ) {
+                told.push(next);
+            }
+        }
+        assert_eq!(
+            told,
+            [
+                ToldToTheWindow::Opens(file.to_path_buf()),
+                ToldToTheWindow::CouldNotBeOpened(file.to_path_buf()),
+                ToldToTheWindow::NothingIsOpen,
+            ]
+        );
+    }
+
+    pub fn wait_until_libmpv_has_nothing_loaded(&mut self) {
+        let waited_until = Instant::now() + LONGEST_WAIT_FOR_LIBMPV;
+        while !self.libmpv_has_nothing_loaded() {
+            assert!(
+                Instant::now() < waited_until,
+                "libmpv still had a file loaded after 20 s"
+            );
+            thread::sleep(TIME_BETWEEN_LOOKS_AT_A_SEEK_ON_ITS_WAY);
+        }
+    }
+
+    fn libmpv_has_nothing_loaded(&mut self) -> bool {
+        let asked_through = self.playloop().asked_through.clone();
+        let said = within("telling whether anything is loaded", move || {
+            asked_through.text_of(NOTHING_IS_LOADED)
+        })
+        .unwrap_or_else(|unread| panic!("libmpv did not tell whether it is idle: {unread}"));
+        said == "yes"
     }
 
     fn ask_to_open(&self, recording: FileWithMarks) {
@@ -567,6 +618,7 @@ mod tests {
     use rc_tools::folder;
     use rc_tools::sample::{self, Asked, FRAMES_ASKED_FOR, LAST_NUMBERED_FRAME};
     use std::fs;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1104,16 +1156,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_file_that_will_not_play_brings_the_recording_before_it_back_on_the_frame_it_stood_on() {
-        let stood_on = 1234;
-        let no_video = sample::folder().join("no-video-whatever-its-name-says.mp4");
+    fn a_file_that_is_no_video(name: &str) -> PathBuf {
+        let no_video = sample::folder().join(format!("{name}.mp4"));
         fs::write(&no_video, "These are notes and no video.").unwrap();
+        no_video
+    }
+
+    fn brings_the_recording_before_it_back_on_the_frame_it_stood_on(will_not_play: &Path) {
+        let stood_on = 1234;
         let mut player = Windowless::on_the_numbered_clip();
         player.ask(player.seek_to_rest_at_frame(stood_on));
         assert!(player.shown_at_rest().is_frame(stood_on));
 
-        player.open_what_will_not_play_and_go_back(&no_video);
+        player.open_what_will_not_play_and_go_back(will_not_play);
 
         let back = player.shown_at_rest();
         assert!(back.is_frame(stood_on), "{back:?}");
@@ -1126,6 +1181,41 @@ mod tests {
                 .all(|told| told.abs_diff(time_it_stood_at) < Duration::from_millis(1)),
             "{times_told:?}"
         );
+    }
+
+    #[test]
+    fn a_file_that_will_not_play_brings_the_recording_before_it_back_on_the_frame_it_stood_on() {
+        brings_the_recording_before_it_back_on_the_frame_it_stood_on(&a_file_that_is_no_video(
+            "no-video-whatever-its-name-says",
+        ));
+    }
+
+    #[test]
+    fn a_recording_whose_video_no_decoder_knows_brings_the_one_before_it_back_on_its_frame() {
+        brings_the_recording_before_it_back_on_the_frame_it_stood_on(
+            &sample::clip_whose_video_no_decoder_knows("video-no-decoder-knows-after-another"),
+        );
+    }
+
+    #[test]
+    fn a_recording_whose_video_is_noise_brings_the_one_before_it_back_on_its_frame() {
+        brings_the_recording_before_it_back_on_the_frame_it_stood_on(
+            &sample::clip_whose_video_is_noise_to_its_decoder("video-of-noise-after-another"),
+        );
+    }
+
+    #[test]
+    fn whatever_will_not_play_with_nothing_open_before_leaves_nothing_open_and_nothing_loaded() {
+        let mut player = Windowless::with_nothing_open();
+
+        for will_not_play in [
+            a_file_that_is_no_video("no-video-with-nothing-before"),
+            sample::clip_whose_video_no_decoder_knows("video-no-decoder-knows"),
+            sample::clip_whose_video_is_noise_to_its_decoder("video-of-noise"),
+        ] {
+            player.open_what_will_not_play_with_nothing_open_before(&will_not_play);
+            player.wait_until_libmpv_has_nothing_loaded();
+        }
     }
 
     #[test]

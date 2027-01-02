@@ -322,6 +322,10 @@ mod tests {
         fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread> {
             Ok(PlaylistEntry(self.files_loaded.get()))
         }
+
+        fn has_a_picture(&self) -> Result<bool, Unread> {
+            Ok(true)
+        }
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]

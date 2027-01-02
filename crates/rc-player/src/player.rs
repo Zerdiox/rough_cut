@@ -7,7 +7,7 @@ use super::{Error, Library};
 use crate::volume::Volume;
 #[cfg(feature = "test-support")]
 use rc_platform::mpv::Events;
-use rc_platform::mpv::{self, Commands, NotStarted, PlaylistEntry, RenderContext, Starting};
+use rc_platform::mpv::{self, Commands, NotStarted, PlaylistEntry, RenderContext, Starting, code};
 use rc_platform::opengl::{Canvas, ContextSlintMadeCurrent, Worked};
 #[cfg(feature = "test-support")]
 use rc_platform::screenshot::{self, Screenshot};
@@ -143,6 +143,17 @@ impl Libmpv for Controls {
             .whole_number_of(property::ENTRY_JUST_LOADED)
             .map(PlaylistEntry)
             .map_err(Unread::Refused)
+    }
+
+    fn has_a_picture(&self) -> Result<bool, Unread> {
+        match self
+            .commands
+            .whole_number_of(property::WIDTH_OF_THE_DECODED_PICTURE)
+        {
+            Ok(_width) => Ok(true),
+            Err(mpv::Error::Code(code::PROPERTY_UNAVAILABLE)) => Ok(false),
+            Err(refused) => Err(Unread::Refused(refused)),
+        }
     }
 }
 

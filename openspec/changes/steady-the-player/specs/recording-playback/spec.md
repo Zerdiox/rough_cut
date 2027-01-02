@@ -20,6 +20,13 @@ SHALL say how to open a recording.
 - **THEN** a message names the file and says it could not be opened, and the window says how to
   open a recording
 
+#### Scenario: A recording whose sound plays but whose picture cannot be shown
+- **WHEN** the user chooses a recording of which RoughCut can play the sound but cannot show the
+  picture
+- **THEN** it is not played with its sound alone: a message names the file and says it could not
+  be opened, and the recording that was open is shown again, paused on the frame where it stood;
+  with nothing open before, the window says how to open a recording
+
 #### Scenario: A file chosen while another was still loading
 - **WHEN** the user chooses a second file before the first one chosen has shown its first frame,
   and the second will not play

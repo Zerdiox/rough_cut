@@ -302,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_whose_video_cannot_be_decoded_is_probed_like_any_other() {
+        for clip in [
+            sample::clip_whose_video_no_decoder_knows("probed-video-no-decoder-knows"),
+            sample::clip_whose_video_is_noise_to_its_decoder("probed-video-of-noise"),
+        ] {
+            let recording = probe(&sample::tools(), &clip).unwrap();
+
+            assert_eq!(recording.picture, PictureSize::new(320, 240).unwrap());
+            assert_eq!(recording.frame_rate, FrameRate::new(30, 1).unwrap());
+            assert_eq!(recording.frame_count, 60);
+        }
+    }
+
+    #[test]
     fn a_file_that_is_no_recording_is_refused_by_the_real_ffprobe() {
         let empty = sample::folder().join("empty.mp4");
         std::fs::write(&empty, []).unwrap();

@@ -77,6 +77,8 @@ pub enum Error {
     LoadNotAsked { recording: PathBuf, why: mpv::Error },
     #[error("libmpv could not show {}: {}", .recording.display(), meaning(.why))]
     RecordingRefused { recording: PathBuf, why: mpv::Error },
+    #[error("libmpv has no picture for {}", .recording.display())]
+    NoPicture { recording: PathBuf },
     #[error("libmpv shut down without being asked to")]
     ShutDown,
     #[error("libmpv reported a failure: {}", meaning(.0))]

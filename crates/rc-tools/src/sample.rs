@@ -175,6 +175,52 @@ pub fn clip(name: &str, picture: PictureSize, frames_a_second: u32, seconds: u32
     clip
 }
 
+pub fn clip_whose_video_no_decoder_knows(name: &str) -> PathBuf {
+    two_seconds_with_a_sound_that_plays(
+        &format!("{name}.avi"),
+        &["-c:v", "mpeg4", "-vtag", "ZZZZ", "-strict", "unofficial"],
+        &["-c:a", "pcm_s16le"],
+    )
+}
+
+pub fn clip_whose_video_is_noise_to_its_decoder(name: &str) -> PathBuf {
+    two_seconds_with_a_sound_that_plays(
+        &format!("{name}.mp4"),
+        &["-c:v", "libx264", "-bsf:v", "noise=amount=1"],
+        &["-c:a", "aac"],
+    )
+}
+
+fn two_seconds_with_a_sound_that_plays(
+    file_name: &str,
+    video_coded_by: &[&str],
+    sound_coded_by: &[&str],
+) -> PathBuf {
+    let clip = folder().join(file_name);
+    let made = Command::new(tools().ffmpeg)
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=30:duration=2",
+        ])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+        ])
+        .args(["-pix_fmt", "yuv420p"])
+        .args(video_coded_by)
+        .args(sound_coded_by)
+        .arg(&clip)
+        .output()
+        .expect(FFMPEG_IS_NEEDED);
+    assert_succeeded(&made);
+    clip
+}
+
 pub fn clip_red_on_the_left_blue_on_the_right_marked_as_turned(
     name: &str,
     stored: PictureSize,

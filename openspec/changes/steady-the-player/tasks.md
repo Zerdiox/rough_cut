@@ -120,14 +120,14 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   them fail (design, "One loop for one recording after another, in rc-player").
 - [x] 3.8 Make 3.7 pass in `crates/roughcut/ui/main.slint`, with as little as it takes. Done when
   3.7 and `cargo test -p roughcut` pass.
-- [ ] 3.9 Added on Kenny's yes: find out what the pinned libmpv does with a recording whose
+- [x] 3.9 Added on Kenny's yes: find out what the pinned libmpv does with a recording whose
   picture it cannot decode while its sound plays. Generate such a sample with FFmpeg beside the
   other test samples (one `ffprobe` accepts as video), and in
   `crates/roughcut/src/without_a_window.rs`, with the real libmpv, open it and ask for play,
   pause, a seek and a step. Report what is answered and what is left waiting before building
   anything; if no such sample can be made, stop and say so (design, "A picture that cannot be
   decoded").
-- [ ] 3.10 By what 3.9 showed, and by Kenny's rule (sound only if it is easy, a message
+- [x] 3.10 By what 3.9 showed, and by Kenny's rule (sound only if it is easy, a message
   otherwise): either keep the sound-only playing and hold it with the test of 3.9, or write
   failing tests with the fake libmpv in `crates/rc-player/src/coordinator.rs` that a recording
   libmpv has no picture for is stopped as a file that will not play, see them fail, and make them
@@ -208,3 +208,13 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 - [ ] 6.3 Quick fix added by group 4: in the tests of `crates/rc-player/src/coordinator.rs`,
   `a_window_that_closed_after_asking` sends with a wait into its own 64-place queue before anyone
   reads it; use a send that does not wait, as the other helpers there do.
+- [ ] 6.4 Quick fix added by the review of 3.7: the four tests of `the-picture-is-shown` in
+  `crates/roughcut/src/app.rs` read the window's property, not the picture. Name the `Image` in
+  `crates/roughcut/ui/main.slint` and let the tests also look for it, so they fail when the
+  `Image` stops using the property.
+- [ ] 6.5 Quick fix added by the review of 3.10: in the tests of
+  `crates/rc-player/src/coordinator.rs`, add one where a recording gone back to has no picture:
+  it ends for want of a picture, `stop` is the last thing sent and no seek is sent.
+- [ ] 6.6 Quick fix added by the review of 3.10: in the tests of `coordinator.rs`, add one where
+  libmpv has no picture any more when a later seek lands on a recording already shown: nothing
+  is stopped and the position is shown, so the question stays asked once per recording.

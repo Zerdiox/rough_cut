@@ -23,6 +23,7 @@ pub trait Libmpv {
     fn is_seeking(&self) -> Result<bool, Unread>;
     fn position(&self) -> Result<Duration, Unread>;
     fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread>;
+    fn has_a_picture(&self) -> Result<bool, Unread>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -472,8 +473,11 @@ where
             Err(unread) => eprintln!("libmpv did not tell whether it is still seeking: {unread}"),
         }
         let landed = self.on_its_way.take();
-        if landed == Some(OnItsWay::TheRecording) && self.goes_on_to_the_frame_to_show_first() {
-            return Ok(());
+        if landed == Some(OnItsWay::TheRecording) {
+            self.stop_if_libmpv_has_no_picture()?;
+            if self.goes_on_to_the_frame_to_show_first() {
+                return Ok(());
+            }
         }
         self.time_sought_that_libmpv_may_still_tell = match landed {
             Some(
@@ -492,6 +496,36 @@ where
         }
         self.take_a_step_that_waits();
         Ok(())
+    }
+
+    fn stop_if_libmpv_has_no_picture(&self) -> Result<(), Stopped<Error, W>> {
+        match self.libmpv.has_a_picture() {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                self.unload_the_recording();
+                Err(Stopped::Playback(Error::NoPicture {
+                    recording: self.recording.to_path_buf(),
+                }))
+            }
+            Err(unread) => {
+                eprintln!(
+                    "libmpv did not tell whether it has a picture for {}, so it is taken to have \
+                     one: {unread}",
+                    self.recording.display()
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn unload_the_recording(&self) {
+        if let Err(refused) = self.libmpv.send(&commands::to_unload()) {
+            eprintln!(
+                "libmpv did not take the request to unload {}: {}",
+                self.recording.display(),
+                super::meaning(&refused)
+            );
+        }
     }
 
     fn goes_on_to_the_frame_to_show_first(&mut self) -> bool {
@@ -797,6 +831,7 @@ mod tests {
         position: RefCell<Result<Duration, Unread>>,
         was_told_to_load: Cell<bool>,
         entry_of_what_it_loads: RefCell<Result<PlaylistEntry, Unread>>,
+        has_a_picture: RefCell<Result<bool, Unread>>,
     }
 
     impl ScriptedLibmpv {
@@ -815,6 +850,7 @@ mod tests {
                 position: RefCell::new(Ok(position)),
                 was_told_to_load: Cell::new(false),
                 entry_of_what_it_loads: RefCell::new(Ok(ITS_ENTRY)),
+                has_a_picture: RefCell::new(Ok(true)),
             }
         }
 
@@ -892,6 +928,10 @@ mod tests {
             } else {
                 Ok(AN_EARLIER_ENTRY)
             }
+        }
+
+        fn has_a_picture(&self) -> Result<bool, Unread> {
+            self.has_a_picture.borrow().clone()
         }
     }
 
@@ -2847,6 +2887,76 @@ mod tests {
             "{:?}",
             outcome.ended
         );
+    }
+
+    fn once_a_recording_has_started_on_a_libmpv_that_tells_of_a_picture(
+        has_a_picture: Result<bool, Unread>,
+        refuses_commands_named: Option<&'static str>,
+    ) -> Outcome {
+        let libmpv =
+            ScriptedLibmpv::with_news([Ok(News::Started(ITS_ENTRY)), Ok(News::PlaybackRestarted)]);
+        *libmpv.has_a_picture.borrow_mut() = has_a_picture;
+        libmpv.refuses_commands_named.set(refuses_commands_named);
+        run_until_it_ends(Staging::of_a_window_that_closed_at_once(libmpv))
+    }
+
+    fn is_stopped_for_want_of_a_picture(ended: &Ended) -> bool {
+        matches!(
+            ended,
+            Err(Stopped::Playback(Error::NoPicture { recording }))
+                if recording == Path::new(RECORDING)
+        )
+    }
+
+    #[test]
+    fn a_recording_libmpv_has_no_picture_for_is_unloaded_and_reported_with_its_name() {
+        let outcome =
+            once_a_recording_has_started_on_a_libmpv_that_tells_of_a_picture(Ok(false), None);
+
+        assert!(
+            is_stopped_for_want_of_a_picture(&outcome.ended),
+            "{:?}",
+            outcome.ended
+        );
+        assert_eq!(outcome.sent.last(), Some(&command("stop", &[])));
+        assert!(
+            !outcome.seen.contains(&the_picture_at(Duration::ZERO)),
+            "{:?}",
+            outcome.seen
+        );
+    }
+
+    #[test]
+    fn a_recording_without_a_picture_is_reported_also_when_libmpv_does_not_unload_it() {
+        let outcome = once_a_recording_has_started_on_a_libmpv_that_tells_of_a_picture(
+            Ok(false),
+            Some("stop"),
+        );
+
+        assert!(
+            is_stopped_for_want_of_a_picture(&outcome.ended),
+            "{:?}",
+            outcome.ended
+        );
+    }
+
+    #[test]
+    fn a_recording_is_served_when_libmpv_has_a_picture_for_it_or_cannot_say_whether_it_has() {
+        let cannot_say = Err(Unread::Refused(mpv::Error::Code(code::PROPERTY_ERROR)));
+        for has_a_picture in [Ok(true), cannot_say] {
+            let outcome = once_a_recording_has_started_on_a_libmpv_that_tells_of_a_picture(
+                has_a_picture.clone(),
+                None,
+            );
+
+            assert!(
+                matches!(outcome.ended, Ok(Served::UntilTheWindowClosed)),
+                "{has_a_picture:?}: {:?}",
+                outcome.ended
+            );
+            assert_eq!(outcome.sent, what_is_asked_to_show_the_recording());
+            assert_eq!(outcome.seen.last(), Some(&the_picture_at(Duration::ZERO)));
+        }
     }
 
     #[test]

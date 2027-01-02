@@ -118,15 +118,22 @@ mpv's manual says a file whose picture cannot be set up plays on with its sound 
 `stop-playback-on-init-failure` is set. That switch is not used: it also stops a recording whose
 sound cannot be set up, which on a PC without a working sound device is every recording.
 
-What the pinned build does with such a file is first seen with the real libmpv, on a sample
-generated for it (`without_a_window.rs`). Then one of two:
+Two generated samples show what the pinned build does (`crates/rc-tools/src/sample.rs`, run with
+the real libmpv in `without_a_window.rs`): one whose video no decoder knows, and one whose decoder
+opens but gives no frame. `ffprobe` accepts both. libmpv starts both and tells a position, so each
+would be shown as open. Play and pause are answered; a seek lands on the sound and not on a frame;
+a step moves nothing, and on the second sample a step ends the process with an access violation
+inside libmpv. So such a recording is a file that will not play, and is not played with its sound
+alone.
 
-- If play, pause, a seek and a step are all answered, the recording plays with its sound and a
-  black viewer, and a test holds that.
-- If anything is left waiting, the recording is a file that will not play: once its start is
-  heard, the coordinator asks libmpv through the `Libmpv` trait (rc-player) whether it has a
-  picture for it, and with none it stops as a failed file does. The loop then tells the window and
-  goes back, with nothing new in it.
+When the recording's first restart has landed, and before any position is shown, the coordinator
+asks libmpv through the `Libmpv` trait (rc-player) whether it has a picture for it. The answer is
+read from `video-dec-params/w`, what the decoder itself gave out: the selected video track and the
+size the container names are both still there for the second sample. With none, the coordinator
+asks libmpv to stop, which unloads the file as an ordinary failed file is unloaded, and ends as a
+failed file does. The loop then tells the window and goes back, with nothing new in it. When
+libmpv cannot say, the recording is served and a line goes to stderr, because refusing a recording
+that plays costs more than showing one that does not.
 
 ### The close never waits without a limit
 
