@@ -148,7 +148,7 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 
 ## 5. Checks in the app's window
 
-- [ ] 5.1 Covered by tests, confirm they exist and pass: a return keeps the message and the
+- [x] 5.1 Covered by tests, confirm they exist and pass: a return keeps the message and the
   recording (3.3); another recording opened while the first plays or moves rests on its first
   frame, paused (3.5); a file that will not play brings the earlier recording back on its frame
   (3.5); a close told on a full queue ends the serving (4.2); a player that does not end is not
@@ -164,3 +164,6 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 - [ ] 6.1 Fix each quick fix the earlier groups added to this group
 - [ ] 6.2 List each other out-of-scope issue discovered during implementation as a follow-up
   candidate in the completion summary; record them (see openspec/followup/README.md) on Kenny's go.
+- [ ] 6.3 Quick fix added by group 4: in the tests of `crates/rc-player/src/coordinator.rs`,
+  `a_window_that_closed_after_asking` sends with a wait into its own 64-place queue before anyone
+  reads it; use a send that does not wait, as the other helpers there do.
