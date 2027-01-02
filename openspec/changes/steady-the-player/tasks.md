@@ -195,7 +195,7 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   (3.5); a close told on a full queue ends the serving (4.2); a player that does not end is not
   waited for past the limit (4.5) (no design section). Done when `cargo xtask gate` is green and
   each of these tests is named in the summary.
-- [ ] 5.2 Manual: only the real window shows the picture and the real file chooser. With Kenny's
+- [x] 5.2 Manual: only the real window shows the picture and the real file chooser. With Kenny's
   go, in one run: open a recording, play it, open a second one while it plays and see its first
   frame paused at 00:00:00.000 with no sound; drag on the timeline and open the first again at
   once, and see frame 0; close while playing and see the process gone at once (no design section).
