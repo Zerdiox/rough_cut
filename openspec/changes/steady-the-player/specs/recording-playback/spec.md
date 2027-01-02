@@ -29,7 +29,7 @@ SHALL say how to open a recording.
 
 #### Scenario: A file chosen while another was still loading
 - **WHEN** the user chooses a second file before the first one chosen has shown its first frame,
-  and the second will not play
+  and the second has video in it but RoughCut turns out not to be able to play it
 - **THEN** a message names the second file, and the recording that was last shown is shown again,
   paused on the frame where it stood; with none shown before, the window says how to open a
   recording
