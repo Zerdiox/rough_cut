@@ -18,11 +18,9 @@ const WITHOUT_AN_END: f64 = -1.0;
 pub mod code {
     use libmpv2_sys as sys;
 
-    pub const EVENT_QUEUE_FULL: i32 = sys::mpv_error_MPV_ERROR_EVENT_QUEUE_FULL;
     pub const OPTION_NOT_FOUND: i32 = sys::mpv_error_MPV_ERROR_OPTION_NOT_FOUND;
     pub const OPTION_FORMAT: i32 = sys::mpv_error_MPV_ERROR_OPTION_FORMAT;
     pub const OPTION_ERROR: i32 = sys::mpv_error_MPV_ERROR_OPTION_ERROR;
-    pub const PROPERTY_NOT_FOUND: i32 = sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND;
     pub const PROPERTY_UNAVAILABLE: i32 = sys::mpv_error_MPV_ERROR_PROPERTY_UNAVAILABLE;
     pub const PROPERTY_ERROR: i32 = sys::mpv_error_MPV_ERROR_PROPERTY_ERROR;
     pub const COMMAND: i32 = sys::mpv_error_MPV_ERROR_COMMAND;

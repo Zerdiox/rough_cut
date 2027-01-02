@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_given_from_where_the_spike_was_started_is_made_a_full_path()
+    fn a_folder_given_from_where_roughcut_was_started_is_made_a_full_path()
     -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             file_in(Path::new("tools/mpv"))?,
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_folder_without_the_library_is_reported_in_one_line_before_libmpv_is_called() {
-        let folder = env::temp_dir().join("roughcut-spike-folder-without-libmpv");
+        let folder = env::temp_dir().join("roughcut-folder-without-libmpv");
         let file = folder.join("libmpv-2.dll");
 
         let refused = version(&Library::in_folder(&folder));

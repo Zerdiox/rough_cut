@@ -363,7 +363,7 @@ where
     fn handle(&mut self, command: Command) -> Result<(), Stopped<Error, W>> {
         self.counted.the_window_asked(command);
         match command {
-            Command::Play { .. } => {
+            Command::Play => {
                 self.play();
                 Ok(())
             }
@@ -371,15 +371,15 @@ where
                 self.tell(Transport::Pause);
                 Ok(())
             }
-            Command::StepForward { .. } => {
+            Command::StepForward => {
                 self.step(1);
                 Ok(())
             }
-            Command::StepBack { .. } => {
+            Command::StepBack => {
                 self.step(-1);
                 Ok(())
             }
-            Command::Seek { to, sought, .. } => self.seek(to, sought),
+            Command::Seek { to, sought } => self.seek(to, sought),
             Command::DragClipEnd { clip, to } => self.drag_clip_end(clip, to),
         }
     }
@@ -570,10 +570,7 @@ pub fn run<W>(
         ended,
         read_back,
         counted: coordinator.counted,
-        closing: Closing {
-            served_until,
-            all_let_go_at: Instant::now(),
-        },
+        closing: Closing { served_until },
     }
 }
 
@@ -607,9 +604,6 @@ mod tests {
     const RECORDING: &str = r"D:\clips\recording.mp4";
     const HALF_OF_A_SURROGATE_PAIR: u16 = 0xD800;
     const LAST_FRAME: u64 = 205_163;
-    const PLAY: Command = Command::Play { viewer_width: 936 };
-    const STEP_BACK: Command = Command::StepBack { viewer_width: 936 };
-    const STEP_FORWARD: Command = Command::StepForward { viewer_width: 936 };
     const FRAME_102_582: Duration = Duration::new(3422, 819_400_000);
     const THE_LAST_FRAME: Duration = Duration::new(6845, 605_433_333);
     const THE_END_OF_THE_SOUND: Duration = Duration::new(6845, 653_333_333);
@@ -799,7 +793,6 @@ mod tests {
     fn seek_to_rest_at(time: Duration) -> Command {
         Command::Seek {
             to: time,
-            viewer_width: 936,
             sought: Sought::ToRestThere,
         }
     }
@@ -807,7 +800,6 @@ mod tests {
     fn seek_while_dragging_to(time: Duration) -> Command {
         Command::Seek {
             to: time,
-            viewer_width: 936,
             sought: Sought::WhileDragging,
         }
     }
@@ -1004,7 +996,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(false)]);
         assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
 
@@ -1201,7 +1193,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1215,7 +1207,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1229,10 +1221,10 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         assert_eq!(
             libmpv.sent_since_last_asked(),
             [ToLibmpv::Pause(true), step_forward()]
@@ -1245,7 +1237,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_LAST_FRAME);
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
     }
@@ -1256,7 +1248,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_LAST_FRAME);
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1273,7 +1265,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_END_OF_THE_SOUND);
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1289,8 +1281,8 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_LAST_FRAME);
-        coordinator.handle(STEP_BACK).unwrap();
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
         libmpv.sent_since_last_asked();
 
         coordinator
@@ -1317,7 +1309,7 @@ mod tests {
         let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
         coordinator.hear(News::EndReached(true)).unwrap();
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
     }
@@ -1330,7 +1322,7 @@ mod tests {
         let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
         coordinator.hear(News::EndReached(true)).unwrap();
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1360,7 +1352,7 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         seen_since_last_asked(&seen);
 
         playback_restarts_at(&mut coordinator, &libmpv, THE_END_OF_THE_SOUND);
@@ -1376,7 +1368,7 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         playback_restarts_at(&mut coordinator, &libmpv, ONE_FRAME_AFTER_FRAME_102_582);
         assert_eq!(
             seen_since_last_asked(&seen),
@@ -1412,8 +1404,8 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         libmpv.sent_since_last_asked();
         libmpv.lands_at(ONE_FRAME_AFTER_FRAME_102_582);
 
@@ -1431,8 +1423,8 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         libmpv.sent_since_last_asked();
         *libmpv.seeking.borrow_mut() = Ok(true);
 
@@ -1503,8 +1495,8 @@ mod tests {
         );
         playback_restarts_at_the_beginning_of(&mut coordinator);
 
-        coordinator.handle(STEP_BACK).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1518,7 +1510,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_END_OF_THE_SOUND);
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
     }
@@ -1529,7 +1521,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -1545,7 +1537,7 @@ mod tests {
         coordinator.handle(seek_to_rest_at(FRAME_102_582)).unwrap();
         libmpv.sent_since_last_asked();
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
 
         playback_restarts_at(&mut coordinator, &libmpv, FRAME_102_582);
@@ -1559,9 +1551,9 @@ mod tests {
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
         let one_frame = Duration::from_nanos(33_366_666);
 
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         assert_eq!(
             libmpv.sent_since_last_asked(),
             [
@@ -1588,8 +1580,8 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
         coordinator.handle(seek_to_rest_at(FRAME_102_582)).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
         libmpv.sent_since_last_asked();
 
         playback_restarts_at(&mut coordinator, &libmpv, FRAME_102_582);
@@ -1602,8 +1594,8 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         coordinator
             .handle(seek_to_rest_at(Duration::from_secs(1250)))
             .unwrap();
@@ -1619,11 +1611,11 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         libmpv.sent_since_last_asked();
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
         playback_restarts_at(&mut coordinator, &libmpv, FRAME_102_582);
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(false)]);
@@ -1634,15 +1626,15 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         libmpv.sent_since_last_asked();
 
         playback_restarts_at(&mut coordinator, &libmpv, THE_LAST_FRAME);
         assert_eq!(libmpv.sent_since_last_asked(), NOTHING_SENT);
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
         assert_eq!(
             libmpv.sent_since_last_asked(),
             [
@@ -1659,7 +1651,7 @@ mod tests {
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
         libmpv.refuses_commands_named.set(Some("frame-step"));
 
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         assert_eq!(
             libmpv.sent_since_last_asked(),
             [ToLibmpv::Pause(true), step_forward()]
@@ -1690,7 +1682,7 @@ mod tests {
         coordinator.hear(News::PlaybackRestarted).unwrap();
         assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
 
         playback_restarts_at(&mut coordinator, &libmpv, Duration::from_secs(1000));
@@ -1714,7 +1706,7 @@ mod tests {
         assert_eq!(*libmpv.seeking.borrow(), Ok(false));
         coordinator.hear(News::PlaybackRestarted).unwrap();
 
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(true)]);
 
         playback_restarts_at(&mut coordinator, &libmpv, Duration::from_secs(1000));
@@ -1733,7 +1725,7 @@ mod tests {
         coordinator
             .handle(seek_to_rest_at(Duration::from_secs(1000)))
             .unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         libmpv.sent_since_last_asked();
         assert_eq!(*libmpv.seeking.borrow(), Ok(false));
 
@@ -1757,7 +1749,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, Duration::ZERO);
         coordinator.handle(seek_to_rest_at(FRAME_102_582)).unwrap();
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         libmpv.sent_since_last_asked();
         seen_since_last_asked(&seen);
         libmpv.lands_at(FRAME_102_582);
@@ -1832,9 +1824,9 @@ mod tests {
             .handle(seek_to_rest_at(Duration::from_secs(8)))
             .unwrap();
         playback_restarts_at(&mut coordinator, &libmpv, Duration::from_secs(8));
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
         playback_restarts_at(&mut coordinator, &libmpv, Duration::from_secs(9));
-        coordinator.handle(STEP_BACK).unwrap();
+        coordinator.handle(Command::StepBack).unwrap();
 
         assert_eq!(*libmpv.seeks_numbered.borrow(), [1, 2, 3, 4]);
     }
@@ -1849,7 +1841,7 @@ mod tests {
         coordinator
             .handle(seek_to_rest_at(Duration::from_secs(8)))
             .unwrap();
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
         coordinator.handle(Command::Pause).unwrap();
 
         assert_eq!(*libmpv.seeks_numbered.borrow(), [0_i64; 0]);
@@ -2043,7 +2035,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
         let next_frame = Duration::new(3422, 852_766_666);
-        coordinator.handle(STEP_FORWARD).unwrap();
+        coordinator.handle(Command::StepForward).unwrap();
 
         coordinator.hear(News::Position(next_frame)).unwrap();
         assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
@@ -2118,7 +2110,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_LAST_FRAME);
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -2132,7 +2124,7 @@ mod tests {
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_END_OF_THE_SOUND);
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -2147,7 +2139,7 @@ mod tests {
         let mut coordinator = resting_at(&libmpv, &seen, FRAME_102_582);
         coordinator.hear(News::EndReached(true)).unwrap();
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         assert_eq!(
             libmpv.sent_since_last_asked(),
@@ -2162,7 +2154,7 @@ mod tests {
         let mut coordinator = resting_at(&libmpv, &seen, ONE_FRAME_BEFORE_THE_LAST);
         coordinator.hear(News::EndReached(false)).unwrap();
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(false)]);
     }
@@ -2172,7 +2164,7 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let seen = Seen::default();
         let mut coordinator = resting_at(&libmpv, &seen, THE_LAST_FRAME);
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         coordinator.hear(News::Position(Duration::ZERO)).unwrap();
         assert_eq!(seen_since_last_asked(&seen), NOTHING_SEEN);
@@ -2198,7 +2190,7 @@ mod tests {
         playback_restarts_at(&mut coordinator, &libmpv, FRAME_102_582);
         libmpv.sent_since_last_asked();
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(false)]);
     }
@@ -2211,7 +2203,7 @@ mod tests {
         coordinator.handle(seek_to_rest_at(FRAME_102_582)).unwrap();
         libmpv.sent_since_last_asked();
 
-        coordinator.handle(PLAY).unwrap();
+        coordinator.handle(Command::Play).unwrap();
 
         assert_eq!(libmpv.sent_since_last_asked(), [ToLibmpv::Pause(false)]);
     }
@@ -2332,7 +2324,7 @@ mod tests {
     #[test]
     fn what_the_window_asks_is_passed_on_to_libmpv_in_the_order_asked() {
         let asked = [
-            PLAY,
+            Command::Play,
             Command::Pause,
             seek_to_rest_at(Duration::from_micros(3_422_826_500)),
         ];
@@ -2556,10 +2548,10 @@ mod tests {
         let libmpv =
             ScriptedLibmpv::with_news([Ok(News::Paused(true)), Ok(News::PlaybackRestarted)]);
         let asked = [
-            STEP_FORWARD,
-            STEP_BACK,
-            STEP_BACK,
-            PLAY,
+            Command::StepForward,
+            Command::StepBack,
+            Command::StepBack,
+            Command::Play,
             Command::Pause,
             seek_while_dragging_to(Duration::from_secs(7)),
             seek_while_dragging_to(Duration::from_secs(8)),
@@ -2592,7 +2584,7 @@ mod tests {
 
         let outcome = run_until_it_ends(Staging::with(
             libmpv,
-            a_window_that_closed_after_asking([STEP_FORWARD]),
+            a_window_that_closed_after_asking([Command::StepForward]),
         ));
 
         assert!(outcome.ended.is_ok(), "{:?}", outcome.ended);
@@ -2610,7 +2602,7 @@ mod tests {
             picture: a_picture_that(Err(picture::Error::NotOpenGl)),
             ..Staging::with(
                 ScriptedLibmpv::at_the_beginning(),
-                a_window_that_closed_after_asking([PLAY]),
+                a_window_that_closed_after_asking([Command::Play]),
             )
         });
 
@@ -2709,7 +2701,7 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let arrivals = arrivals_of([
             Arrived::Heard(News::Paused(true)),
-            Arrived::Asked(PLAY),
+            Arrived::Asked(Command::Play),
             Arrived::Heard(News::Paused(false)),
             Arrived::Asked(Command::Pause),
             Arrived::Heard(News::Paused(true)),
@@ -2742,7 +2734,7 @@ mod tests {
         let arrivals = arrivals_of([
             Arrived::Heard(News::Paused(true)),
             Arrived::Open(PathBuf::from(r"D:\clips\another.mp4")),
-            Arrived::Asked(PLAY),
+            Arrived::Asked(Command::Play),
         ]);
 
         let (ended, _seen) = served(&libmpv, &arrivals);
@@ -2753,7 +2745,7 @@ mod tests {
         );
         assert_eq!(
             arrivals.try_iter().collect::<Vec<_>>(),
-            [Arrived::Asked(PLAY)]
+            [Arrived::Asked(Command::Play)]
         );
     }
 
@@ -2790,7 +2782,7 @@ mod tests {
         let libmpv = ScriptedLibmpv::at_the_beginning();
         let arrivals = arrivals_of([
             Arrived::TheWindowCloses,
-            Arrived::Asked(PLAY),
+            Arrived::Asked(Command::Play),
             Arrived::Heard(News::Paused(false)),
         ]);
 

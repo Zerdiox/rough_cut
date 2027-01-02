@@ -33,7 +33,7 @@ impl Counted {
     pub fn the_window_asked(&mut self, command: Command) {
         let received = &mut self.received;
         let counted = match command {
-            Command::Play { .. } => &mut received.play,
+            Command::Play => &mut received.play,
             Command::Pause => &mut received.pause,
             Command::Seek {
                 sought: Sought::ToRestThere,
@@ -43,8 +43,8 @@ impl Counted {
                 sought: Sought::WhileDragging,
                 ..
             } => &mut received.seek_dragging,
-            Command::StepForward { .. } => &mut received.step_forward,
-            Command::StepBack { .. } => &mut received.step_back,
+            Command::StepForward => &mut received.step_forward,
+            Command::StepBack => &mut received.step_back,
             Command::DragClipEnd { .. } => &mut received.drag_clip_end,
         };
         *counted += 1;
@@ -118,7 +118,6 @@ mod tests {
     fn seek(sought: Sought) -> Command {
         Command::Seek {
             to: Duration::from_secs(7),
-            viewer_width: 936,
             sought,
         }
     }
@@ -150,7 +149,7 @@ mod tests {
     #[test]
     fn what_the_window_asked_is_counted_by_its_kind() {
         let asked = [
-            Command::Play { viewer_width: 936 },
+            Command::Play,
             Command::Pause,
             Command::Pause,
             seek(Sought::ToRestThere),
@@ -160,17 +159,17 @@ mod tests {
             seek(Sought::WhileDragging),
             seek(Sought::WhileDragging),
             seek(Sought::WhileDragging),
-            Command::StepForward { viewer_width: 936 },
-            Command::StepForward { viewer_width: 936 },
-            Command::StepForward { viewer_width: 936 },
-            Command::StepForward { viewer_width: 936 },
-            Command::StepForward { viewer_width: 936 },
-            Command::StepBack { viewer_width: 936 },
-            Command::StepBack { viewer_width: 936 },
-            Command::StepBack { viewer_width: 936 },
-            Command::StepBack { viewer_width: 936 },
-            Command::StepBack { viewer_width: 936 },
-            Command::StepBack { viewer_width: 936 },
+            Command::StepForward,
+            Command::StepForward,
+            Command::StepForward,
+            Command::StepForward,
+            Command::StepForward,
+            Command::StepBack,
+            Command::StepBack,
+            Command::StepBack,
+            Command::StepBack,
+            Command::StepBack,
+            Command::StepBack,
             Command::DragClipEnd {
                 clip: 0,
                 to: Duration::from_secs(9),
@@ -250,7 +249,7 @@ mod tests {
     fn what_was_received_and_what_was_sent_are_counted_apart() {
         let mut counted = Counted::default();
 
-        counted.the_window_asked(Command::StepBack { viewer_width: 936 });
+        counted.the_window_asked(Command::StepBack);
         counted.libmpv_took(Transport::Pause);
         counted.libmpv_took(Transport::StepBack);
 

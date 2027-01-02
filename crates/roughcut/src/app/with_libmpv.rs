@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn the_summary_line_keeps_its_fields_and_ends_with_what_was_received_and_what_was_sent() {
         let mut counted = Counted::default();
-        counted.the_window_asked(Command::StepBack { viewer_width: 936 });
+        counted.the_window_asked(Command::StepBack);
         counted.libmpv_took(Transport::Pause);
         counted.libmpv_took(Transport::StepBack);
         let told_at_the_end = ToldAtTheEnd {

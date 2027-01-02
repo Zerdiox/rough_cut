@@ -6,7 +6,7 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 
 ## 1. The leftovers go
 
-- [ ] 1.1 Remove `viewer_width` from `Command::Play`, `StepBack`, `StepForward` and `Seek` in
+- [x] 1.1 Remove `viewer_width` from `Command::Play`, `StepBack`, `StepForward` and `Seek` in
   `crates/rc-player/src/asked.rs`, from `coordinator.rs` and `counted.rs`, from the callbacks
   `play`, `step-back`, `step-forward` and `seek` in `crates/roughcut/ui/main.slint` with their
   wiring in `crates/roughcut/src/app.rs`, and from the tests in `app.rs`, `app/with_libmpv.rs`,
@@ -14,24 +14,24 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   `pixels_of` if nothing else reads them (design, "The leftovers go before anything else is
   touched"). Done when a search for `viewer_width` and `viewer-width` in `crates/` finds only what
   the picture itself needs, and `cargo test --workspace` passes.
-- [ ] 1.2 Remove `sound_position` and `sound_frames_in` with their two tests from
+- [x] 1.2 Remove `sound_position` and `sound_frames_in` with their two tests from
   `crates/rc-player/src/timing.rs` (design, "The leftovers go before anything else is touched").
   Done when a search for both names finds nothing and `cargo test -p rc-player` passes.
-- [ ] 1.3 In `crates/rc-player/src/volume.rs`, write a failing test that a volume gives the number
+- [x] 1.3 In `crates/rc-player/src/volume.rs`, write a failing test that a volume gives the number
   libmpv takes: 0 for silent, 100 for full, 50 for a half; run it and see it fail (design, "The
   leftovers go before anything else is touched").
-- [ ] 1.4 Make 1.3 pass: give `Volume` that number, use it in `crates/rc-player/src/options.rs`,
+- [x] 1.4 Make 1.3 pass: give `Volume` that number, use it in `crates/rc-player/src/options.rs`,
   and remove `applied_to` with its three tests. Done when 1.3 and the tests of `options.rs` pass.
-- [ ] 1.5 In `crates/roughcut/src/app.rs`, change the three close-timings tests to expect the line
+- [x] 1.5 In `crates/roughcut/src/app.rs`, change the three close-timings tests to expect the line
   without `session_dropped_ms`; run them and see them fail (design, "The leftovers go before
   anything else is touched").
-- [ ] 1.6 Make 1.5 pass: remove `all_let_go_at` from `Closing` in `crates/rc-player/src/ended.rs`,
+- [x] 1.6 Make 1.5 pass: remove `all_let_go_at` from `Closing` in `crates/rc-player/src/ended.rs`,
   from `coordinator.rs` and from `CloseTimings` in `app.rs`. Done when 1.5 passes.
-- [ ] 1.7 Search the workspace for `code::EVENT_QUEUE_FULL` and `code::PROPERTY_NOT_FOUND`; remove
+- [x] 1.7 Search the workspace for `code::EVENT_QUEUE_FULL` and `code::PROPERTY_NOT_FOUND`; remove
   each from `crates/rc-platform/src/mpv.rs` if nothing reads it, and keep and name in the summary
   any that is read (design, "The leftovers go before anything else is touched"). Done when
   `cargo xtask gate` passes.
-- [ ] 1.8 Reword the test name and the temporary folder name that say "spike" in
+- [x] 1.8 Reword the test name and the temporary folder name that say "spike" in
   `crates/rc-player/src/lib.rs` (design, "The leftovers go before anything else is touched"). Done
   when a search for `spike` in `crates/` and `xtask/` finds nothing and the test passes.
 

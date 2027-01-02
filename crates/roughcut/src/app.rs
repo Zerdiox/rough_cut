@@ -115,10 +115,9 @@ impl fmt::Display for CloseTimings {
         write!(
             line,
             "close timings: window_hidden_and_dropped_ms={} coordinator_saw_the_close_ms={} \
-             session_dropped_ms={} coordinator_thread_finished_ms={} join_returned_ms={}",
+             coordinator_thread_finished_ms={} join_returned_ms={}",
             self.milliseconds_until(Some(self.window_hidden_and_dropped_at)),
             self.milliseconds_until(closing.map(|closing| closing.served_until)),
-            self.milliseconds_until(closing.map(|closing| closing.all_let_go_at)),
             self.milliseconds_until(Some(self.coordinator_finished_at)),
             self.milliseconds_until(Some(self.join_returned_at))
         )
@@ -139,10 +138,6 @@ fn time_of(milliseconds: i64) -> Duration {
     Duration::from_millis(milliseconds.max(0).unsigned_abs())
 }
 
-fn pixels_of(viewer_width: i32) -> u32 {
-    viewer_width.max(0).unsigned_abs()
-}
-
 struct AskedByTheWindow {
     queue: SyncSender<Arrived>,
 }
@@ -155,17 +150,14 @@ impl Drop for AskedByTheWindow {
 
 fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>) {
     let commands = Rc::new(AskedByTheWindow { queue });
-    let sending = |command_at: fn(u32) -> Command| {
+    let sending = |command: Command| {
         let commands = Rc::clone(&commands);
-        move |viewer_width| send_or_quit(&commands.queue, command_at(pixels_of(viewer_width)))
+        move || send_or_quit(&commands.queue, command)
     };
-    window.on_play(sending(|viewer_width| Command::Play { viewer_width }));
-    window.on_step_back(sending(|viewer_width| Command::StepBack { viewer_width }));
-    window.on_step_forward(sending(|viewer_width| Command::StepForward {
-        viewer_width,
-    }));
-    let pause = Rc::clone(&commands);
-    window.on_pause(move || send_or_quit(&pause.queue, Command::Pause));
+    window.on_play(sending(Command::Play));
+    window.on_step_back(sending(Command::StepBack));
+    window.on_step_forward(sending(Command::StepForward));
+    window.on_pause(sending(Command::Pause));
     let drags = Rc::clone(&commands);
     window.on_drag_clip_end(move |clip, to| {
         let drag = Command::DragClipEnd {
@@ -174,10 +166,9 @@ fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>) {
         };
         queued_or_quit(&drags.queue, drag).is_ok()
     });
-    window.on_seek(move |to, viewer_width, while_dragging| {
+    window.on_seek(move |to, while_dragging| {
         let seek = Command::Seek {
             to: time_of(to),
-            viewer_width: pixels_of(viewer_width),
             sought: sought(while_dragging),
         };
         queued_or_quit(&commands.queue, seek).is_ok()
@@ -468,7 +459,7 @@ mod tests {
         commands
             .try_iter()
             .map(|command| match command {
-                Command::Seek { to, sought, .. } => (to, sought),
+                Command::Seek { to, sought } => (to, sought),
                 other => panic!("{other:?} is no seek"),
             })
             .collect()
@@ -671,7 +662,6 @@ mod tests {
             window_hidden_and_dropped_at: after(1_500),
             coordinator_closing: Some(Closing {
                 served_until: after(2_000),
-                all_let_go_at: after(40_250),
             }),
             coordinator_finished_at: after(40_300),
             join_returned_at: after(4_041_000),
@@ -680,7 +670,7 @@ mod tests {
         assert_eq!(
             timings.to_string(),
             "close timings: window_hidden_and_dropped_ms=1.500 coordinator_saw_the_close_ms=2.000 \
-             session_dropped_ms=40.250 coordinator_thread_finished_ms=40.300 \
+             coordinator_thread_finished_ms=40.300 \
              join_returned_ms=4041.000"
         );
     }
@@ -695,7 +685,6 @@ mod tests {
             window_hidden_and_dropped_at: after(31_000),
             coordinator_closing: Some(Closing {
                 served_until: coordinator_started_closing_at,
-                all_let_go_at: after(20_500),
             }),
             coordinator_finished_at: after(30_000),
             join_returned_at: after(31_250),
@@ -704,13 +693,13 @@ mod tests {
         assert_eq!(
             timings.to_string(),
             "close timings: window_hidden_and_dropped_ms=1.000 coordinator_saw_the_close_ms=-30.000 \
-             session_dropped_ms=-9.500 coordinator_thread_finished_ms=0.000 \
+             coordinator_thread_finished_ms=0.000 \
              join_returned_ms=1.250"
         );
     }
 
     #[test]
-    fn a_coordinator_that_never_played_has_no_times_for_the_close_and_the_session() {
+    fn a_coordinator_that_never_played_has_no_time_for_the_close() {
         let run_returned_at = Instant::now();
         let timings = CloseTimings {
             run_returned_at,
@@ -723,7 +712,7 @@ mod tests {
         assert_eq!(
             timings.to_string(),
             "close timings: window_hidden_and_dropped_ms=0.000 coordinator_saw_the_close_ms=none \
-             session_dropped_ms=none coordinator_thread_finished_ms=0.000 join_returned_ms=0.000"
+             coordinator_thread_finished_ms=0.000 join_returned_ms=0.000"
         );
     }
 
@@ -751,10 +740,7 @@ mod tests {
         the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
 
         let sent: Vec<Command> = commands.try_iter().collect();
-        assert!(
-            matches!(sent.as_slice(), [Command::Play { .. }]),
-            "{sent:?}"
-        );
+        assert!(matches!(sent.as_slice(), [Command::Play]), "{sent:?}");
     }
 
     #[test]
@@ -828,7 +814,7 @@ mod tests {
         assert!(
             matches!(
                 stepped.as_slice(),
-                [Command::StepForward { .. }, Command::StepBack { .. }]
+                [Command::StepForward, Command::StepBack]
             ),
             "{stepped:?}"
         );
@@ -845,7 +831,7 @@ mod tests {
         assert!(
             matches!(
                 stepped.as_slice(),
-                [Command::StepBack { .. }, Command::StepForward { .. }]
+                [Command::StepBack, Command::StepForward]
             ),
             "{stepped:?}"
         );
@@ -1149,7 +1135,7 @@ mod tests {
         );
         assert!(matches!(
             commands.try_iter().collect::<Vec<_>>().as_slice(),
-            [Command::Play { .. }]
+            [Command::Play]
         ));
     }
 
@@ -1233,10 +1219,7 @@ mod tests {
         assert!(
             matches!(
                 arrived.as_slice(),
-                [
-                    Arrived::Asked(Command::Play { .. }),
-                    Arrived::TheWindowCloses
-                ]
+                [Arrived::Asked(Command::Play), Arrived::TheWindowCloses]
             ),
             "{arrived:?}"
         );

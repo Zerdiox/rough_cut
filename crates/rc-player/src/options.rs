@@ -1,7 +1,6 @@
 use crate::volume::Volume;
 use rc_platform::mpv::{self, code};
 
-const FULL_VOLUME_OF_LIBMPV: f32 = 100.0;
 const YES: &str = "yes";
 const NO: &str = "no";
 const VIDEO_OUTPUT: &str = "vo";
@@ -55,10 +54,7 @@ pub fn at_start(volume: Volume) -> Vec<StartOption> {
         always("idle", YES),
         always("keep-open", YES),
         always("pause", YES),
-        always(
-            "volume",
-            &volume.applied_to(FULL_VOLUME_OF_LIBMPV).to_string(),
-        ),
+        always("volume", &volume.for_libmpv().to_string()),
     ]
 }
 

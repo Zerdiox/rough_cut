@@ -43,11 +43,11 @@ export component MainWindow inherits Window {
     out property <int> viewer-height-in-pixels: round(viewer.height / 1phx);
 
     callback open();
-    callback play(viewer-width: int);
+    callback play();
     callback pause();
-    callback step-back(viewer-width: int);
-    callback step-forward(viewer-width: int);
-    callback seek(to: duration, viewer-width: int, while-dragging: bool) -> bool;
+    callback step-back();
+    callback step-forward();
+    callback seek(to: duration, while-dragging: bool) -> bool;
     callback drag-clip-end(clip: int, to: duration) -> bool;
 
     property <bool> a-seek-is-unanswered;
@@ -77,14 +77,10 @@ export component MainWindow inherits Window {
     }
 
     function send-the-newest-seek() {
-        if (self.seek(self.time-sought, viewer.width / 1phx, self.sought-while-dragging)) {
+        if (self.seek(self.time-sought, self.sought-while-dragging)) {
             self.a-seek-waits = false;
             self.a-seek-is-unanswered = true;
         }
-    }
-
-    function play-at-the-viewers-width() {
-        self.play(viewer.width / 1phx);
     }
 
     function want(to: duration, while-dragging: bool) {
@@ -271,7 +267,7 @@ export component MainWindow inherits Window {
                 accessible-label: "Step back";
                 enabled: root.the-recording-can-be-used;
                 clicked => {
-                    root.step-back(viewer.width / 1phx);
+                    root.step-back();
                 }
             }
 
@@ -284,7 +280,7 @@ export component MainWindow inherits Window {
                     if (root.playing) {
                         root.pause();
                     } else {
-                        root.play-at-the-viewers-width();
+                        root.play();
                     }
                 }
             }
@@ -294,7 +290,7 @@ export component MainWindow inherits Window {
                 accessible-label: "Step forward";
                 enabled: root.the-recording-can-be-used;
                 clicked => {
-                    root.step-forward(viewer.width / 1phx);
+                    root.step-forward();
                 }
             }
 
@@ -328,12 +324,12 @@ export component MainWindow inherits Window {
             }
             accessible-action-increment => {
                 if (root.the-recording-can-be-used) {
-                    root.step-forward(viewer.width / 1phx);
+                    root.step-forward();
                 }
             }
             accessible-action-decrement => {
                 if (root.the-recording-can-be-used) {
-                    root.step-back(viewer.width / 1phx);
+                    root.step-back();
                 }
             }
 

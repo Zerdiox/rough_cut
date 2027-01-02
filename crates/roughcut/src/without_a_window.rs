@@ -16,7 +16,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const VIEWER_WIDTH: u32 = 936;
 const COMMANDS_WAITING_AT_MOST: usize = 64;
 const LONGEST_WAIT_FOR_LIBMPV: Duration = Duration::from_secs(20);
 const TIME_BETWEEN_LOOKS_AT_A_SEEK_ON_ITS_WAY: Duration = Duration::from_millis(1);
@@ -191,19 +190,14 @@ impl Windowless {
     pub fn ask_for(&self, asked: Asked, frame: u64) {
         self.ask(match asked {
             Asked::Seek => self.seek_to_rest_at_frame(frame),
-            Asked::StepForward => Command::StepForward {
-                viewer_width: VIEWER_WIDTH,
-            },
-            Asked::StepBack => Command::StepBack {
-                viewer_width: VIEWER_WIDTH,
-            },
+            Asked::StepForward => Command::StepForward,
+            Asked::StepBack => Command::StepBack,
         });
     }
 
     pub fn seek_to_rest_at_frame(&self, frame: u64) -> Command {
         Command::Seek {
             to: self.timeline.frame_rate.time_of_frame(frame),
-            viewer_width: VIEWER_WIDTH,
             sought: Sought::ToRestThere,
         }
     }
@@ -211,14 +205,7 @@ impl Windowless {
     pub fn seek_while_dragging_to(to: Duration) -> Command {
         Command::Seek {
             to,
-            viewer_width: VIEWER_WIDTH,
             sought: Sought::WhileDragging,
-        }
-    }
-
-    pub fn play() -> Command {
-        Command::Play {
-            viewer_width: VIEWER_WIDTH,
         }
     }
 
@@ -423,19 +410,13 @@ impl Drop for Windowless {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shown, VIEWER_WIDTH, Windowless};
+    use super::{Shown, Windowless};
     use rc_player::asked::Command;
     use rc_tools::sample::{self, Asked, FRAMES_ASKED_FOR, LAST_NUMBERED_FRAME};
     use std::thread;
     use std::time::{Duration, Instant};
 
     const PLAYERS_SIDE_BY_SIDE: usize = 4;
-    const STEP_FORWARD: Command = Command::StepForward {
-        viewer_width: VIEWER_WIDTH,
-    };
-    const STEP_BACK: Command = Command::StepBack {
-        viewer_width: VIEWER_WIDTH,
-    };
     const PLACES_LET_GO_AT: u64 = 20;
     const FAST_SEEKS_OF_A_DRAG: u32 = 12;
     const A_DRAG_STARTS_THIS_FAR_AWAY: Duration = Duration::from_secs(6);
@@ -706,7 +687,7 @@ mod tests {
                 player.ask(player.seek_to_rest_at_frame(lands_first_at));
                 player.wait_until_libmpv_itself_rests_whatever_its_coordinator_heard();
                 player.ask(player.seek_to_rest_at_frame(sought_then));
-                player.ask(STEP_BACK);
+                player.ask(Command::StepBack);
                 (lands_first_at, sought_then - 1, player.shown_at_rest())
             })
             .collect();
@@ -727,12 +708,12 @@ mod tests {
             assert!(player.shown_at_rest().is_frame(place), "frame {place}");
             let after_the_step_forward = (place + 1).min(LAST_NUMBERED_FRAME);
             for step in [
-                STEP_FORWARD,
-                STEP_BACK,
-                STEP_BACK,
-                STEP_BACK,
-                STEP_BACK,
-                STEP_BACK,
+                Command::StepForward,
+                Command::StepBack,
+                Command::StepBack,
+                Command::StepBack,
+                Command::StepBack,
+                Command::StepBack,
             ] {
                 player.ask(step);
                 thread::sleep(Duration::from_millis(between_steps));
@@ -750,11 +731,27 @@ mod tests {
     fn steps_asked_while_a_seek_is_still_on_its_way_start_where_the_seek_lands() {
         let mut player = Windowless::on_the_numbered_clip();
         let asked: [(u64, &[Command], u64); 5] = [
-            (500, &[STEP_BACK], 499),
-            (1300, &[STEP_FORWARD], 1301),
-            (2222, &[STEP_BACK, STEP_BACK, STEP_BACK], 2219),
-            (3000, &[STEP_FORWARD, STEP_BACK, STEP_BACK], 2999),
-            (120, &[STEP_BACK, STEP_FORWARD, STEP_FORWARD], 121),
+            (500, &[Command::StepBack], 499),
+            (1300, &[Command::StepForward], 1301),
+            (
+                2222,
+                &[Command::StepBack, Command::StepBack, Command::StepBack],
+                2219,
+            ),
+            (
+                3000,
+                &[Command::StepForward, Command::StepBack, Command::StepBack],
+                2999,
+            ),
+            (
+                120,
+                &[
+                    Command::StepBack,
+                    Command::StepForward,
+                    Command::StepForward,
+                ],
+                121,
+            ),
         ];
 
         for (between_commands, (place, steps, expected)) in (0..).zip(asked) {
@@ -783,7 +780,7 @@ mod tests {
                 .is_frame(half_a_second_before_the_end)
         );
 
-        player.ask(Windowless::play());
+        player.ask(Command::Play);
         let waited_until = Instant::now() + Duration::from_secs(15);
         let mut shown = player.shown_now();
         while !(shown.is_frame(LAST_NUMBERED_FRAME) && player.is_shown_as_playing() == Some(false))
@@ -796,21 +793,17 @@ mod tests {
             shown = player.shown_now();
         }
 
-        player.ask(Command::StepBack {
-            viewer_width: VIEWER_WIDTH,
-        });
+        player.ask(Command::StepBack);
         let one_back = player.shown_at_rest();
         assert!(one_back.is_frame(LAST_NUMBERED_FRAME - 1), "{one_back:?}");
-        player.ask(Command::StepForward {
-            viewer_width: VIEWER_WIDTH,
-        });
+        player.ask(Command::StepForward);
         let at_the_end_again = player.shown_at_rest();
         assert!(
             at_the_end_again.is_frame(LAST_NUMBERED_FRAME),
             "{at_the_end_again:?}"
         );
 
-        player.ask(Windowless::play());
+        player.ask(Command::Play);
         thread::sleep(Duration::from_millis(700));
         assert_eq!(player.is_shown_as_playing(), Some(true));
         player.ask(Command::Pause);
@@ -829,7 +822,7 @@ mod tests {
         player.ask(player.seek_to_rest_at_frame(600));
         assert!(player.shown_at_rest().is_frame(600));
 
-        player.ask(Windowless::play());
+        player.ask(Command::Play);
         thread::sleep(Duration::from_millis(1000));
         assert_eq!(player.is_shown_as_playing(), Some(true));
         player.ask(Command::Pause);
