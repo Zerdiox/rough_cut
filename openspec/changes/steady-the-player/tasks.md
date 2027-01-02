@@ -37,40 +37,40 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
 
 ## 2. A recording opens paused and hears only its own news
 
-- [ ] 2.1 In `crates/rc-platform/src/mpv.rs`, write failing tests that a start-file event and an
+- [x] 2.1 In `crates/rc-platform/src/mpv.rs`, write failing tests that a start-file event and an
   end-file event read from libmpv's structs carry their playlist entry id; run them and see them
   fail (design, "News says which recording it is about").
-- [ ] 2.2 Make 2.1 pass: `Event::StartFile` and `Event::EndFile` carry the id; adjust
+- [x] 2.2 Make 2.1 pass: `Event::StartFile` and `Event::EndFile` carry the id; adjust
   `crates/rc-player/src/news.rs`, `listener.rs` and their tests to the new shape without changing
   what they tell. Done when `cargo test -p rc-platform -p rc-player` passes.
-- [ ] 2.3 In `crates/rc-player/src/news.rs`, write failing tests that the start of a file is told
+- [x] 2.3 In `crates/rc-player/src/news.rs`, write failing tests that the start of a file is told
   as news with its id, and that a failed file names its id; run them and see them fail (design,
   "News says which recording it is about").
-- [ ] 2.4 Make 2.3 pass in `news.rs`, and let `listener.rs` tell the new news. Done when 2.3 and
+- [x] 2.4 Make 2.3 pass in `news.rs`, and let `listener.rs` tell the new news. Done when 2.3 and
   the listener's tests pass.
-- [ ] 2.5 In the tests of `crates/rc-player/src/coordinator.rs`, with the fake libmpv, write a
+- [x] 2.5 In the tests of `crates/rc-player/src/coordinator.rs`, with the fake libmpv, write a
   failing test that the core is paused and the window is shown that nothing plays before the load
   is asked for; run it and see it fail. If it passes at once, the code already pauses: say so in
   the summary and skip 2.6 (design, "A recording opens paused, and is asked nothing before its
   first frame").
-- [ ] 2.6 Make 2.5 pass in `coordinator.rs`. Done when 2.5 passes and the test
+- [x] 2.6 Make 2.5 pass in `coordinator.rs`. Done when 2.5 passes and the test
   `a_second_recording_on_the_same_player_is_not_observed_again_and_its_seeks_are_numbered_on`
   still does.
-- [ ] 2.7 In the tests of `coordinator.rs`, write failing tests that after the load the coordinator
+- [x] 2.7 In the tests of `coordinator.rs`, write failing tests that after the load the coordinator
   reads the id of its own recording, and that before the start of that id is heard: a restart is
   not taken for the recording having loaded, a position is not shown, and a failed file with
   another id does not stop the serving; and that a failed file with its own id does. Run them and
   see them fail (design, "News says which recording it is about").
-- [ ] 2.8 Make 2.7 pass: add the read of `playlist/0/id` to the `Libmpv` trait
+- [x] 2.8 Make 2.7 pass: add the read of `playlist/0/id` to the `Libmpv` trait
   (`coordinator.rs`), to `Controls` in `crates/rc-player/src/player.rs` and to the property names
   in `commands.rs`, and hold back the per-recording news in `coordinator.rs`. Done when 2.7 passes.
-- [ ] 2.9 In the tests of `coordinator.rs`, write a failing test that when the id cannot be
+- [x] 2.9 In the tests of `coordinator.rs`, write a failing test that when the id cannot be
   read, the first start heard is taken as the recording's own; and failing
   tests that Play, Pause, a step and a seek asked before the first frame has landed are counted
   and send nothing to libmpv, while a drag of a clip's end is still answered. Run them and see them
   fail (design, "News says which recording it is about" and "A recording opens paused, and is
   asked nothing before its first frame").
-- [ ] 2.10 Make 2.9 pass in `coordinator.rs`. Done when 2.9 passes and `cargo test --workspace`
+- [x] 2.10 Make 2.9 pass in `coordinator.rs`. Done when 2.9 passes and `cargo test --workspace`
   does, including the tests with the real libmpv in `crates/roughcut/src/without_a_window.rs`.
 
 ## 3. One recording after another, and back
@@ -106,6 +106,13 @@ Groups 1 to 6 run one after the other, never in parallel: groups 1 to 4 all edit
   row (`cargo test -p roughcut without_a_window`); a failure here goes back to group 2 or task 3.2
   (design, "News says which recording it is about" and "One loop for one recording after
   another, in rc-player").
+- [ ] 3.6 Added while building, found by the review of group 2: a seek the window still holds for
+  the recording before must not reach the new one. In `crates/roughcut/src/app.rs`, with Slint's
+  testing backend, write failing tests that when another recording is opened a seek that waits is
+  forgotten, the playhead no longer stands at the time that was sought, and an answer to a seek
+  sends no waiting seek while the recording cannot be used; run them and see them fail, then make
+  them pass in `crates/roughcut/ui/main.slint` and its wiring (no design section; spec, "Opening
+  another while the first is moving"). Done when those tests and `cargo test -p roughcut` pass.
 
 ## 4. The close never waits without a limit
 

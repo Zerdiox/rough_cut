@@ -102,10 +102,12 @@ mod tests {
     use super::{NobodyListens, Waits, tell_what_libmpv_says_until_told_to_stop};
     use crate::coordinator::Arrived;
     use crate::news::{News, Trouble};
-    use rc_platform::mpv::{self, EndOfFile, Event, PropertyData, code};
+    use rc_platform::mpv::{self, EndOfFile, Event, PlaylistEntry, PropertyData, code};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
+
+    const AN_ENTRY: PlaylistEntry = PlaylistEntry(3);
 
     struct Scripted<'a> {
         events: VecDeque<Option<Result<Event, mpv::Error>>>,
@@ -161,6 +163,7 @@ mod tests {
         let told_to_stop = AtomicBool::new(false);
         let mut libmpv = Scripted::saying(
             [
+                Some(Ok(Event::StartFile(AN_ENTRY))),
                 Some(Ok(position(1.0))),
                 Some(Ok(Event::PlaybackRestart)),
                 Some(Ok(position(2.0))),
@@ -173,6 +176,7 @@ mod tests {
         assert_eq!(
             told,
             [
+                Arrived::Heard(News::Started(AN_ENTRY)),
                 Arrived::Heard(News::Position(Duration::from_secs(1))),
                 Arrived::Heard(News::PlaybackRestarted),
                 Arrived::Heard(News::Position(Duration::from_secs(2))),
@@ -185,8 +189,8 @@ mod tests {
         let told_to_stop = AtomicBool::new(false);
         let mut libmpv = Scripted::saying(
             [
-                Some(Ok(Event::StartFile)),
                 Some(Ok(Event::FileLoaded)),
+                Some(Ok(Event::Seek)),
                 Some(Ok(position(1.0))),
             ],
             &told_to_stop,
@@ -228,9 +232,10 @@ mod tests {
         let unknown_format = mpv::Error::Code(code::UNKNOWN_FORMAT);
         let mut libmpv = Scripted::saying(
             [
-                Some(Ok(Event::EndFile(EndOfFile::Failed(
-                    unknown_format.clone(),
-                )))),
+                Some(Ok(Event::EndFile(
+                    AN_ENTRY,
+                    EndOfFile::Failed(unknown_format.clone()),
+                ))),
                 Some(Ok(position(1.0))),
             ],
             &told_to_stop,
@@ -241,7 +246,7 @@ mod tests {
         assert_eq!(
             told,
             [
-                Arrived::Troubled(Trouble::TheFileFailed(unknown_format)),
+                Arrived::Troubled(Trouble::TheFileFailed(AN_ENTRY, unknown_format)),
                 Arrived::Heard(News::Position(Duration::from_secs(1))),
             ]
         );

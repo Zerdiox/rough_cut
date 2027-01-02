@@ -1,5 +1,5 @@
 use super::commands::property;
-use rc_platform::mpv::{self, EndOfFile, Event, PropertyData};
+use rc_platform::mpv::{self, EndOfFile, Event, PlaylistEntry, PropertyData};
 use std::time::Duration;
 
 const YES: &str = "yes";
@@ -7,6 +7,7 @@ const NO: &str = "no";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum News {
+    Started(PlaylistEntry),
     Position(Duration),
     Paused(bool),
     EndReached(bool),
@@ -21,7 +22,7 @@ pub enum News {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
     ShutDown,
-    TheFileFailed(mpv::Error),
+    TheFileFailed(PlaylistEntry, mpv::Error),
     Reported(mpv::Error),
 }
 
@@ -40,7 +41,10 @@ pub fn told_by(event: Option<Result<Event, mpv::Error>>) -> Result<Option<News>,
         None => Ok(None),
         Some(Ok(Event::Shutdown)) => Err(Trouble::ShutDown),
         Some(Err(reported)) => Err(Trouble::Reported(reported)),
-        Some(Ok(Event::EndFile(EndOfFile::Failed(why)))) => Err(Trouble::TheFileFailed(why)),
+        Some(Ok(Event::EndFile(entry, EndOfFile::Failed(why)))) => {
+            Err(Trouble::TheFileFailed(entry, why))
+        }
+        Some(Ok(Event::StartFile(entry))) => Ok(Some(News::Started(entry))),
         Some(Ok(Event::PlaybackRestart)) => Ok(Some(News::PlaybackRestarted)),
         Some(Ok(Event::QueueOverflow)) => Ok(Some(News::EventsLost)),
         Some(Ok(Event::PropertyChange { name, change })) => Ok(Some(changed(&name, &change))),
@@ -86,9 +90,11 @@ pub fn time_of(seconds: f64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::{News, Trouble, Unread, said, time_of, told_by, yes_or_no};
-    use rc_platform::mpv::{self, EndOfFile, code};
+    use rc_platform::mpv::{self, EndOfFile, PlaylistEntry, code};
     use rc_platform::mpv::{Event, PropertyData};
     use std::time::Duration;
+
+    const AN_ENTRY: PlaylistEntry = PlaylistEntry(3);
 
     fn told_by_a_change_of(name: &str, change: PropertyData) -> Result<Option<News>, Trouble> {
         told_by(Some(Ok(Event::PropertyChange {
@@ -247,12 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn the_start_of_a_file_is_told_with_its_entry_in_the_playlist() {
+        assert_eq!(
+            told_by(Some(Ok(Event::StartFile(AN_ENTRY)))),
+            Ok(Some(News::Started(AN_ENTRY)))
+        );
+    }
+
+    #[test]
     fn the_other_events_of_a_file_being_played_change_nothing() {
-        assert_eq!(told_by(Some(Ok(Event::StartFile))), Ok(Some(News::Other)));
         assert_eq!(told_by(Some(Ok(Event::FileLoaded))), Ok(Some(News::Other)));
         assert_eq!(told_by(Some(Ok(Event::Seek))), Ok(Some(News::Other)));
         assert_eq!(
-            told_by(Some(Ok(Event::EndFile(EndOfFile::ReachedItsEnd)))),
+            told_by(Some(Ok(Event::EndFile(AN_ENTRY, EndOfFile::ReachedItsEnd)))),
             Ok(Some(News::Other))
         );
     }
@@ -311,14 +324,15 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_ended_in_failure_is_told_apart_from_other_failures_libmpv_reports() {
+    fn a_file_that_ended_in_failure_names_its_entry_and_is_told_apart_from_other_failures() {
         let unknown_format = mpv::Error::Code(code::UNKNOWN_FORMAT);
 
         assert_eq!(
-            told_by(Some(Ok(Event::EndFile(EndOfFile::Failed(
-                unknown_format.clone()
-            ))))),
-            Err(Trouble::TheFileFailed(unknown_format.clone()))
+            told_by(Some(Ok(Event::EndFile(
+                AN_ENTRY,
+                EndOfFile::Failed(unknown_format.clone())
+            )))),
+            Err(Trouble::TheFileFailed(AN_ENTRY, unknown_format.clone()))
         );
         assert_eq!(
             told_by(Some(Err(unknown_format.clone()))),

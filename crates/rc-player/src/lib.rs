@@ -62,6 +62,12 @@ pub enum Error {
         why: mpv::Error,
     },
     #[error(
+        "libmpv did not pause before {} was loaded: {}",
+        .recording.display(),
+        meaning(.why)
+    )]
+    NotPaused { recording: PathBuf, why: mpv::Error },
+    #[error(
         "libmpv did not take the request to load {}: {}",
         .recording.display(),
         meaning(.why)

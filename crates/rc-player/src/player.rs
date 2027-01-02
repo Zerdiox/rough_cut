@@ -7,7 +7,7 @@ use super::{Error, Library};
 use crate::volume::Volume;
 #[cfg(feature = "test-support")]
 use rc_platform::mpv::Events;
-use rc_platform::mpv::{self, Commands, NotStarted, RenderContext, Starting};
+use rc_platform::mpv::{self, Commands, NotStarted, PlaylistEntry, RenderContext, Starting};
 use rc_platform::opengl::{Canvas, ContextSlintMadeCurrent, Worked};
 #[cfg(feature = "test-support")]
 use rc_platform::screenshot::{self, Screenshot};
@@ -141,6 +141,13 @@ impl Libmpv for Controls {
     fn volume(&self) -> Result<f64, Unread> {
         self.commands
             .number_of(property::VOLUME)
+            .map_err(Unread::Refused)
+    }
+
+    fn entry_it_was_told_to_load(&self) -> Result<PlaylistEntry, Unread> {
+        self.commands
+            .whole_number_of(property::ENTRY_JUST_LOADED)
+            .map(PlaylistEntry)
             .map_err(Unread::Refused)
     }
 }

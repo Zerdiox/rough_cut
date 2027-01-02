@@ -8,6 +8,7 @@ pub mod property {
     pub const FRAMES_DROPPED: &str = "frame-drop-count";
     pub const SEEKING: &str = "seeking";
     pub const VOLUME: &str = "volume";
+    pub const ENTRY_JUST_LOADED: &str = "playlist/0/id";
     pub const NEWEST_SEEK: &str = "user-data/roughcut-newest-seek";
 }
 

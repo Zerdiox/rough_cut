@@ -410,9 +410,17 @@ impl Drop for Windowless {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shown, Windowless};
+    use super::{COMMANDS_WAITING_AT_MOST, LONGEST_WAIT_FOR_LIBMPV, Shown, Windowless, within};
+    use rc_player::Library;
     use rc_player::asked::Command;
+    use rc_player::commands;
+    use rc_player::coordinator::{Arrived, Libmpv};
+    use rc_player::news::News;
+    use rc_player::player::Player;
+    use rc_player::volume::Volume;
+    use rc_tools::folder;
     use rc_tools::sample::{self, Asked, FRAMES_ASKED_FOR, LAST_NUMBERED_FRAME};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -532,6 +540,44 @@ mod tests {
             }
         );
         assert_eq!(player.is_shown_as_playing(), Some(false));
+    }
+
+    #[test]
+    fn the_entry_read_right_after_each_load_is_the_one_libmpv_says_it_starts() {
+        let (player, controls, unheard) = within("starting", || {
+            Player::start_without_a_window(
+                &Library::in_folder(&folder::in_development()),
+                Volume::SILENT,
+            )
+        })
+        .unwrap();
+        let (tell, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+        let listening = unheard.tell(tell).unwrap();
+        let load = commands::to_load(&sample::numbered_frames_clip()).unwrap();
+
+        let entries = [(); 2].map(|()| {
+            let controls = controls.clone();
+            let load = load.clone();
+            let read = within("loading the clip and telling its entry", move || {
+                controls.send(&load).unwrap();
+                controls.entry_it_was_told_to_load()
+            });
+            let waited_until = Instant::now() + LONGEST_WAIT_FOR_LIBMPV;
+            let started = loop {
+                let left = waited_until.saturating_duration_since(Instant::now());
+                match arrivals.recv_timeout(left).unwrap() {
+                    Arrived::Heard(News::Started(entry)) => break entry,
+                    Arrived::Troubled(trouble) => panic!("{trouble:?}"),
+                    _ => {}
+                }
+            };
+            assert_eq!(read, Ok(started));
+            started
+        });
+
+        assert_ne!(entries[0], entries[1]);
+        drop(listening);
+        drop(player);
     }
 
     #[test]
