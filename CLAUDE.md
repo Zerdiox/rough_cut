@@ -10,7 +10,8 @@ the app has taken over its look and its clip rules.
 crates/rc-platform/   the only crate that may contain unsafe: libmpv's C functions behind a safe
                       surface, OpenGL, the texture lent to the window, Windows calls
 crates/rc-player/     the libmpv coordinator, its listener, news, commands and options, frame
-                      timing; no unsafe, no window toolkit
+                      timing, the loop that serves one recording after another, telling of the
+                      close; no unsafe, no window toolkit
 crates/rc-tools/      the built-in tools: unpacking, locating, checking and probing; no unsafe
 crates/roughcut/      the exe: the Slint window (ui/main.slint), its wiring, arguments, About
 xtask/                developer commands

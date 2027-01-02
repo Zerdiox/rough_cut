@@ -11,5 +11,4 @@ pub enum Stopped<P, W> {
 #[derive(Debug, Clone, Copy)]
 pub struct Closing {
     pub served_until: Instant,
-    pub all_let_go_at: Instant,
 }

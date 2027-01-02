@@ -1,4 +1,4 @@
-const SILENCE: f32 = 0.0;
+const FULL_VOLUME_OF_LIBMPV: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Volume(f32);
@@ -11,19 +11,14 @@ impl Volume {
         (0.0..=1.0).contains(&level).then_some(Self(level))
     }
 
-    pub fn applied_to(self, sample: f32) -> f32 {
-        let scaled = sample * self.0;
-        if scaled.is_finite() { scaled } else { SILENCE }
+    pub fn for_libmpv(self) -> f32 {
+        self.0 * FULL_VOLUME_OF_LIBMPV
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Volume;
-
-    fn full() -> Volume {
-        Volume(1.0)
-    }
 
     #[test]
     fn a_volume_lies_between_silence_and_full() {
@@ -37,21 +32,9 @@ mod tests {
     }
 
     #[test]
-    fn the_volume_scales_a_sample() {
-        assert_eq!(Volume(0.5).applied_to(0.5).to_bits(), 0.25_f32.to_bits());
-        assert_eq!(full().applied_to(-0.75).to_bits(), (-0.75_f32).to_bits());
-    }
-
-    #[test]
-    fn no_volume_is_silence_whatever_the_sample() {
-        for sample in [0.9, -0.9, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(Volume(0.0).applied_to(sample).abs().to_bits(), 0);
-        }
-    }
-
-    #[test]
-    fn a_sample_that_is_no_number_becomes_silence() {
-        assert_eq!(full().applied_to(f32::NAN).to_bits(), 0);
-        assert_eq!(full().applied_to(f32::INFINITY).to_bits(), 0);
+    fn a_volume_gives_the_number_libmpv_takes_from_nothing_to_a_hundred() {
+        assert_eq!(Volume::SILENT.for_libmpv().to_bits(), 0.0_f32.to_bits());
+        assert_eq!(Volume::FULL.for_libmpv().to_bits(), 100.0_f32.to_bits());
+        assert_eq!(Volume(0.5).for_libmpv().to_bits(), 50.0_f32.to_bits());
     }
 }

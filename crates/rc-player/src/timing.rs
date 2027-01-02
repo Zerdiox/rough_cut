@@ -62,17 +62,6 @@ impl Timeline {
     }
 }
 
-pub fn sound_position(frames_played: u64, sample_rate: NonZeroU32) -> Duration {
-    time_of_nanoseconds(
-        u128::from(frames_played) * NANOSECONDS_IN_A_SECOND / u128::from(sample_rate.get()),
-    )
-}
-
-pub fn sound_frames_in(time: Duration, sample_rate: NonZeroU32) -> u64 {
-    let frames = time.as_nanos() * u128::from(sample_rate.get()) / NANOSECONDS_IN_A_SECOND;
-    u64::try_from(frames).unwrap_or(u64::MAX)
-}
-
 pub fn timecode(time: Duration) -> String {
     let milliseconds = time.as_millis();
     format!(
@@ -96,16 +85,11 @@ fn time_of_nanoseconds(nanoseconds: u128) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameRate, sound_frames_in, sound_position, timecode};
-    use std::num::NonZeroU32;
+    use super::{FrameRate, timecode};
     use std::time::Duration;
 
     fn ntsc() -> FrameRate {
         FrameRate::new(30000, 1001).unwrap()
-    }
-
-    fn hertz(rate: u32) -> NonZeroU32 {
-        NonZeroU32::new(rate).unwrap()
     }
 
     #[test]
@@ -184,26 +168,6 @@ mod tests {
     fn a_time_too_late_to_number_its_frame_is_the_largest_frame() {
         let fast = FrameRate::new(u32::MAX, 1).unwrap();
         assert_eq!(fast.frame_nearest(Duration::MAX), u64::MAX);
-    }
-
-    #[test]
-    fn the_sound_position_is_the_played_frames_over_the_sample_rate() {
-        assert_eq!(sound_position(0, hertz(48000)), Duration::ZERO);
-        assert_eq!(
-            sound_position(72000, hertz(48000)),
-            Duration::from_millis(1500)
-        );
-        assert_eq!(sound_position(44100, hertz(44100)), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn a_time_holds_as_many_sound_frames_as_the_sample_rate_gives() {
-        assert_eq!(sound_frames_in(Duration::ZERO, hertz(48000)), 0);
-        assert_eq!(
-            sound_frames_in(Duration::from_millis(10), hertz(48000)),
-            480
-        );
-        assert_eq!(sound_frames_in(Duration::MAX, hertz(48000)), u64::MAX);
     }
 
     #[test]

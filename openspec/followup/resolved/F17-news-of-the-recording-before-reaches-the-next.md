@@ -7,6 +7,8 @@ capability: recording-playback
 location: crates/roughcut/src/app/with_libmpv.rs, crates/rc-player/src/coordinator.rs
 type: bug
 size: S
+resolved: 2027-01-02
+resolved_by: steady-the-player
 ---
 
 ## What

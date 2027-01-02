@@ -1,7 +1,10 @@
+use super::ending::tell_and_end_roughcut_at_once;
+use super::watchdog::{
+    end_when_still_running_after_the_close, tells_the_watchdog_and_the_coordinator,
+};
 use super::{
-    COMMANDS_WAITING_AT_MOST, CloseTimings, Error, first_failure, milliseconds_of,
-    put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
-    show_until_closed,
+    CloseTimings, Error, ForTheWindow, LengthAndFrames, every_failure, first_failure,
+    milliseconds_of, put_in, send_what_the_window_asks, show_until_closed, told_as_a_later_failure,
 };
 use crate::about;
 use crate::arguments::Arguments;
@@ -13,36 +16,40 @@ use crate::source::Source;
 use crate::ui::{MainWindow, Stage};
 use rc_platform::opengl;
 use rc_player::Library;
-use rc_player::clips::Marks;
-use rc_player::coordinator::{self, Arrived, Carried, ReadBack, Recording, Served, ViewUpdate};
+use rc_player::arrivals::{self, Arrivals};
+use rc_player::coordinator::{Arrived, FramesDropped};
 use rc_player::counted::Counted;
-use rc_player::ended::{Closing, Stopped};
+use rc_player::ended::Closing;
 use rc_player::listener::Listening;
 use rc_player::outbox::Outbox;
 use rc_player::picture::{self, Drawn};
 use rc_player::player::{Controls, Player, Renders};
+use rc_player::recordings::{self, Playable, Told};
 use rc_tools::bundle::Tool;
 use rc_tools::ffmpeg::Tools;
 use slint::{BackendSelector, ComponentHandle, ModelRc, SharedString, VecModel};
+use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+const LONGEST_WAIT_FOR_THE_PLAYER: Duration = Duration::from_secs(4);
+const LONGEST_RUN_AFTER_THE_CLOSE: Duration = Duration::from_millis(4500);
 const SHARES_OF_GETTING_READY_TOLD: f32 = 100.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct ToldAtTheEnd {
-    read_back: ReadBack,
+    frames_dropped: FramesDropped,
     counted: Counted,
 }
 
 impl fmt::Display for ToldAtTheEnd {
     fn fmt(&self, line: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(line, "{} {}", self.read_back, self.counted)
+        write!(line, "{} {}", self.frames_dropped, self.counted)
     }
 }
 
@@ -51,6 +58,9 @@ fn summary_line(drawn: &Drawn, told_at_the_end: ToldAtTheEnd) -> String {
 }
 
 pub fn run(arguments: Arguments) -> Result<(), Error> {
+    let (_watched_until_run_returns, tells_the_watchdog) =
+        end_when_still_running_after_the_close(LONGEST_RUN_AFTER_THE_CLOSE, end_what_still_runs)
+            .map_err(Error::WatchdogNotStarted)?;
     BackendSelector::new()
         .require_opengl()
         .select()
@@ -60,17 +70,18 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_about_lines(about_lines());
     let drawn = Rc::new(Drawn::default());
-    let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
+    let (queue, close, arrivals) = arrivals::queue();
     let player_once_started = Arc::new(OnceLock::new());
-    let told_before_the_picture_is_torn_down = queue.clone();
+    let tell_that_the_window_closes =
+        tells_the_watchdog_and_the_coordinator(tells_the_watchdog, close);
     let (picture, picture_can_be_drawn) = Picture::in_the_viewer_of(
         &window,
         Arc::clone(&player_once_started),
         Rc::clone(&drawn),
-        move || drop(told_before_the_picture_is_torn_down.send(Arrived::TheWindowCloses)),
+        tell_that_the_window_closes.clone(),
     );
     opengl::draw_with_the_window(window.window(), picture)?;
-    send_what_the_window_asks(&window, queue.clone());
+    send_what_the_window_asks(&window, queue.clone(), tell_that_the_window_closes);
     let (probed, sources) = mpsc::channel();
     let opener = Opener {
         tools_once_ready: Arc::new(OnceLock::new()),
@@ -88,10 +99,12 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
         }
     });
     let presenter = window.as_weak();
-    let working = thread::Builder::new()
+    let (window_is_open, until_the_window_is_gone) = mpsc::channel::<Infallible>();
+    let (hand_over, handed_over) = mpsc::sync_channel(1);
+    thread::Builder::new()
         .name("coordinator".into())
         .spawn(move || {
-            let worked = work(&Work {
+            let mut worked = work(&Work {
                 arguments,
                 arrivals,
                 queue,
@@ -101,10 +114,31 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
                 player_once_started,
                 picture_can_be_drawn,
             });
-            (worked, Instant::now())
+            let finished_at = Instant::now();
+            let Err(_the_window_is_gone) = until_the_window_is_gone.recv();
+            drop(worked.let_go_once_the_window_is_gone.take());
+            if hand_over.send((worked, finished_at)).is_err() {
+                eprintln!("nobody waited any longer for how the coordinator ended");
+            }
         })?;
     let shown = show_until_closed(window);
-    let (worked, work_finished_at) = working.join().map_err(|_| Error::CoordinatorPanicked)?;
+    drop(window_is_open);
+    let tell_of_a_later_failure = |later: Error| eprintln!("{}", told_as_a_later_failure(&later));
+    let waited_until = shown.run_returned_at + LONGEST_WAIT_FOR_THE_PLAYER;
+    let (worked, work_finished_at) = match handed_over_before(waited_until, &handed_over) {
+        Ok(handed_over) => handed_over,
+        Err(unended @ Error::PlayerDidNotEnd) => {
+            tell_and_end_roughcut_at_once(every_failure(shown.ran, Err(unended), shown.hidden))
+        }
+        Err(unended) => {
+            return first_failure(
+                shown.ran,
+                Err(unended),
+                shown.hidden,
+                tell_of_a_later_failure,
+            );
+        }
+    };
     let close_timings = CloseTimings {
         run_returned_at: shown.run_returned_at,
         window_hidden_and_dropped_at: shown.hidden_and_dropped_at,
@@ -112,15 +146,31 @@ pub fn run(arguments: Arguments) -> Result<(), Error> {
         coordinator_finished_at: work_finished_at,
         join_returned_at: Instant::now(),
     };
-    drop(worked.let_go_once_the_window_is_gone);
     eprintln!("{close_timings}");
     eprintln!("{}", summary_line(&drawn, worked.told_at_the_end));
     for trouble in drawn.troubles() {
         eprintln!("{trouble}");
     }
     eprintln!("{}", drawn.renders_without_a_pending_frame());
-    first_failure(shown.ran, worked.ended, shown.hidden, |later| {
-        eprintln!("also failed: {later}");
+    first_failure(
+        shown.ran,
+        worked.ended,
+        shown.hidden,
+        tell_of_a_later_failure,
+    )
+}
+
+fn end_what_still_runs() {
+    tell_and_end_roughcut_at_once(
+        "RoughCut did not end in time after the window closed, so it is ended now".to_owned(),
+    )
+}
+
+fn handed_over_before<T>(waited_until: Instant, handed_over: &Receiver<T>) -> Result<T, Error> {
+    let left = waited_until.saturating_duration_since(Instant::now());
+    handed_over.recv_timeout(left).map_err(|none| match none {
+        RecvTimeoutError::Timeout => Error::PlayerDidNotEnd,
+        RecvTimeoutError::Disconnected => Error::CoordinatorPanicked,
     })
 }
 
@@ -149,28 +199,28 @@ impl Opener {
         let opener = self.clone();
         let started = thread::Builder::new()
             .name("opener".into())
-            .spawn(move || opener.probe_and_ask_for(recording));
+            .spawn(move || opener.probe_and_ask_for(&recording));
         if let Err(unstarted) = started {
             eprintln!("the thread that opens a recording could not be started: {unstarted}");
         }
     }
 
-    fn probe_and_ask_for(&self, recording: PathBuf) {
+    fn probe_and_ask_for(&self, recording: &Path) {
         let Some(tools) = self.tools_once_ready.get() else {
             eprintln!("a recording was asked for before the tools were ready");
             return;
         };
-        match Source::open(&Tools::in_folder(tools), recording.clone()) {
+        match Source::open(&Tools::in_folder(tools), recording.to_path_buf()) {
             Ok(source) => {
-                let asked = self.probed.send(source).is_ok()
-                    && self.queue.send(Arrived::Open(recording)).is_ok();
+                let asked =
+                    self.probed.send(source).is_ok() && self.queue.send(Arrived::Open).is_ok();
                 if !asked {
                     eprintln!("a recording was opened after RoughCut stopped playing");
                 }
             }
             Err(unopened) => {
                 eprintln!("{} could not be opened: {unopened}", recording.display());
-                tell_that_it_could_not_be_opened(&self.window, &recording);
+                tell_that_it_could_not_be_opened(&self.window, recording);
             }
         }
     }
@@ -188,7 +238,7 @@ fn tell_that_it_could_not_be_opened(window: &slint::Weak<MainWindow>, recording:
 
 struct Work {
     arguments: Arguments,
-    arrivals: Receiver<Arrived>,
+    arrivals: Arrivals,
     queue: SyncSender<Arrived>,
     sources: Receiver<Source>,
     opener: Opener,
@@ -298,147 +348,66 @@ fn could_not_get_ready(work: &Work, unready: &Unready) -> Worked {
     Worked::without_playing(Err(Error::CouldNotGetReady(said)))
 }
 
-fn wait_until_the_window_closes(arrivals: &Receiver<Arrived>) {
-    while let Ok(arrived) = arrivals.recv() {
-        if arrived == Arrived::TheWindowCloses {
-            return;
-        }
-    }
-}
-
-fn wait_for_a_recording(
-    arrivals: &Receiver<Arrived>,
-    sources: &Receiver<Source>,
-) -> Option<Source> {
-    loop {
-        match arrivals.recv() {
-            Ok(Arrived::Open(_probed_already)) => {
-                if let Some(newest) = sources.try_iter().last() {
-                    return Some(newest);
-                }
-            }
-            Ok(Arrived::Asked(_) | Arrived::Heard(_) | Arrived::Troubled(_)) => {}
-            Ok(Arrived::TheWindowCloses) | Err(_) => return None,
-        }
-    }
+fn wait_until_the_window_closes(arrivals: &Arrivals) {
+    while arrivals.wait_for_the_next() != Arrived::TheWindowCloses {}
 }
 
 fn serve_one_recording_after_another(work: &Work, controls: &Controls) -> Worked {
     let waiting_for_the_window = Arc::new(Outbox::default());
-    let mut the_first_waits_for_the_picture = Some(&work.picture_can_be_drawn);
-    let drawn_since_the_first = a_picture_that_can_be_drawn();
-    let mut next = None;
-    let mut carried_from_one_recording_to_the_next = Carried::default();
-    let mut closing = None;
-    let mut told_at_the_end = ToldAtTheEnd::default();
-    loop {
-        let Some(source) = next
-            .take()
-            .or_else(|| wait_for_a_recording(&work.arrivals, &work.sources))
-        else {
-            return Worked {
-                ended: Ok(()),
-                closing,
-                told_at_the_end,
-                let_go_once_the_window_is_gone: None,
-            };
-        };
-        if !source.frame_rate_is_constant() {
-            eprintln!("the recording's frame rate is not constant, so frame times will be off");
-        }
-        if let Err(unreachable) = show_that_it_is_open(&work.presenter, &source) {
-            return Worked {
-                ended: Err(unreachable.into()),
-                closing,
-                told_at_the_end,
-                let_go_once_the_window_is_gone: None,
-            };
-        }
-        let ran = coordinator::run(
-            controls,
-            Recording {
-                file: source.recording(),
-                timeline: source.timeline(),
-                marks: Marks::default(),
-            },
-            the_first_waits_for_the_picture
-                .take()
-                .unwrap_or(&drawn_since_the_first),
-            &work.arrivals,
-            &mut carried_from_one_recording_to_the_next,
-            |update| show(&work.presenter, &waiting_for_the_window, update),
-        );
-        closing = Some(ran.closing);
-        told_at_the_end = ToldAtTheEnd {
-            read_back: ran.read_back,
-            counted: ran.counted,
-        };
-        match ran.ended {
-            Ok(Served::UntilTheWindowClosed) => {
-                return Worked {
-                    ended: Ok(()),
-                    closing,
-                    told_at_the_end,
-                    let_go_once_the_window_is_gone: None,
-                };
+    let finished = recordings::serve_one_after_another(
+        controls,
+        &work.picture_can_be_drawn,
+        &work.arrivals,
+        || work.sources.try_iter().last(),
+        |told| {
+            if let Told::Opens(source) = told
+                && !source.frame_rate_is_constant()
+            {
+                eprintln!("the recording's frame rate is not constant, so frame times will be off");
             }
-            Ok(Served::UntilAnotherWasAskedFor(_probed_already)) => {
-                next = work.sources.try_iter().last();
-            }
-            Err(Stopped::Window(unreachable)) => {
-                return Worked {
-                    ended: Err(unreachable.into()),
-                    closing,
-                    told_at_the_end,
-                    let_go_once_the_window_is_gone: None,
-                };
-            }
-            Err(Stopped::Playback(unplayed)) => {
-                eprintln!("{unplayed}");
-                show_that_nothing_is_open(&work.presenter, source.recording());
-            }
-        }
+            show(
+                &work.presenter,
+                &waiting_for_the_window,
+                for_the_window(told),
+            )
+        },
+    );
+    Worked {
+        ended: finished.ended.map_err(Error::from),
+        closing: finished.last_served.map(|last| last.closing),
+        told_at_the_end: finished
+            .last_served
+            .map_or_else(ToldAtTheEnd::default, |last| ToldAtTheEnd {
+                frames_dropped: last.frames_dropped,
+                counted: last.counted,
+            }),
+        let_go_once_the_window_is_gone: None,
     }
 }
 
-fn a_picture_that_can_be_drawn() -> Receiver<Result<(), picture::Error>> {
-    let (tell, told) = mpsc::sync_channel(1);
-    if tell.send(Ok(())).is_err() {
-        eprintln!("nobody waits to hear that the picture can be drawn");
+fn for_the_window(told: Told<'_, Source>) -> ForTheWindow {
+    match told {
+        Told::Opens(source) => ForTheWindow::Opens(length_and_frames_of(source)),
+        Told::GoesBackTo(source) => ForTheWindow::GoesBackTo(length_and_frames_of(source)),
+        Told::CouldNotBeOpened(source) => {
+            ForTheWindow::CouldNotBeOpened(messages::could_not_be_opened(source.file()))
+        }
+        Told::NothingIsOpen => ForTheWindow::NothingIsOpen,
+        Told::Shown(update) => ForTheWindow::Shown(update),
     }
-    told
 }
 
-fn show_that_it_is_open(
-    window: &slint::Weak<MainWindow>,
-    source: &Source,
-) -> Result<(), slint::EventLoopError> {
-    let length = milliseconds_of(source.length());
-    let seconds_between_frames = source.time_between_frames().as_secs_f32();
-    window.upgrade_in_event_loop(move |window| {
-        window.set_length(length);
-        window.set_seconds_between_frames(seconds_between_frames);
-        window.set_what_could_not_be_opened(SharedString::default());
-        window.set_the_first_frame_is_shown(false);
-        window.set_a_recording_is_open(true);
-    })
-}
-
-fn show_that_nothing_is_open(window: &slint::Weak<MainWindow>, unplayed: &Path) {
-    let said = messages::could_not_be_opened(unplayed);
-    let told = window.upgrade_in_event_loop(move |window| {
-        window.set_a_recording_is_open(false);
-        window.set_what_could_not_be_opened(said.into());
-    });
-    if let Err(unreachable) = told {
-        eprintln!("the window could not be told that nothing is open: {unreachable}");
+fn length_and_frames_of(source: &Source) -> LengthAndFrames {
+    LengthAndFrames {
+        length: milliseconds_of(source.length()),
+        seconds_between_frames: source.time_between_frames().as_secs_f32(),
     }
 }
 
 fn show(
     window: &slint::Weak<MainWindow>,
-    waiting_for_the_window: &Arc<Outbox>,
-    update: ViewUpdate,
+    waiting_for_the_window: &Arc<Outbox<ForTheWindow>>,
+    update: ForTheWindow,
 ) -> Result<(), slint::EventLoopError> {
     waiting_for_the_window.put(update, || {
         let waiting_for_the_window = Arc::clone(waiting_for_the_window);
@@ -450,45 +419,91 @@ fn show(
     })
 }
 
-fn put_in(window: &MainWindow, update: ViewUpdate) {
-    match update {
-        ViewUpdate::Transport { playing } => window.set_playing(playing),
-        ViewUpdate::Position {
-            time,
-            a_newer_one_is_wanted,
-        } => put_the_position_in(window, time, a_newer_one_is_wanted),
-        ViewUpdate::SeekTaken => window.invoke_the_seek_was_answered(),
-        ViewUpdate::Marks { markers, clips } => put_the_marks_in(window, &markers, &clips),
-        ViewUpdate::ClipDragged { clip, now } => put_the_dragged_clip_in(window, clip, now),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ToldAtTheEnd, summary_line};
+    use super::{Error, ToldAtTheEnd, handed_over_before, summary_line};
     use rc_player::asked::Command;
     use rc_player::commands::transport::Transport;
-    use rc_player::coordinator::ReadBack;
+    use rc_player::coordinator::FramesDropped;
     use rc_player::counted::Counted;
     use rc_player::picture::Drawn;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    const A_SHORT_WAIT: Duration = Duration::from_millis(20);
+    const LONGER_THAN_ANY_TEST_WAITS: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn what_is_handed_over_in_time_is_returned() {
+        let (hand_over, handed_over) = mpsc::sync_channel(1);
+        let working = thread::spawn(move || hand_over.send("how it ended"));
+
+        let returned =
+            handed_over_before(Instant::now() + LONGER_THAN_ANY_TEST_WAITS, &handed_over);
+
+        assert!(matches!(returned, Ok("how it ended")), "{returned:?}");
+        working.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn what_was_handed_over_already_is_returned_though_no_time_is_left() {
+        let (hand_over, handed_over) = mpsc::sync_channel(1);
+        hand_over.send("how it ended").unwrap();
+
+        let returned = handed_over_before(Instant::now(), &handed_over);
+
+        assert!(matches!(returned, Ok("how it ended")), "{returned:?}");
+    }
+
+    #[test]
+    fn a_player_that_hands_nothing_over_in_time_did_not_end_and_is_not_waited_for_any_longer() {
+        let (never_handed_over, handed_over) = mpsc::sync_channel::<()>(1);
+        let (tell, told) = mpsc::sync_channel(1);
+        let waited_until = Instant::now() + A_SHORT_WAIT;
+
+        thread::spawn(move || {
+            tell.send(handed_over_before(waited_until, &handed_over))
+                .unwrap();
+        });
+
+        let returned = told.recv_timeout(LONGER_THAN_ANY_TEST_WAITS);
+        assert!(
+            matches!(returned, Ok(Err(Error::PlayerDidNotEnd))),
+            "{returned:?}"
+        );
+        assert!(Instant::now() >= waited_until);
+        drop(never_handed_over);
+    }
+
+    #[test]
+    fn a_coordinator_that_is_gone_without_handing_anything_over_panicked() {
+        let (hand_over, handed_over) = mpsc::sync_channel::<()>(1);
+        drop(hand_over);
+
+        let returned =
+            handed_over_before(Instant::now() + LONGER_THAN_ANY_TEST_WAITS, &handed_over);
+
+        assert!(
+            matches!(returned, Err(Error::CoordinatorPanicked)),
+            "{returned:?}"
+        );
+    }
 
     #[test]
     fn the_summary_line_keeps_its_fields_and_ends_with_what_was_received_and_what_was_sent() {
         let mut counted = Counted::default();
-        counted.the_window_asked(Command::StepBack { viewer_width: 936 });
+        counted.the_window_asked(Command::StepBack);
         counted.libmpv_took(Transport::Pause);
         counted.libmpv_took(Transport::StepBack);
         let told_at_the_end = ToldAtTheEnd {
-            read_back: ReadBack {
-                volume: Some(0.0),
-                frames_dropped: Some(1),
-            },
+            frames_dropped: FramesDropped(Some(1)),
             counted,
         };
 
         assert_eq!(
             summary_line(&Drawn::default(), told_at_the_end),
-            "mpv summary: frames_rendered=0 opengl_errors=0 volume=0 mpv_dropped=1 received: \
+            "mpv summary: frames_rendered=0 opengl_errors=0 mpv_dropped=1 received: \
              play=0 pause=0 seek_resting=0 seek_dragging=0 step_forward=0 step_back=1 \
              drag_clip_end=0 sent: pause_yes=1 pause_no=0 seek_exact=0 seek_keyframes=0 \
              frame_step_forward=0 frame_step_back=1"
@@ -499,7 +514,7 @@ mod tests {
     fn a_run_that_never_played_tells_the_same_fields_with_nothing_known_and_nothing_counted() {
         assert_eq!(
             summary_line(&Drawn::default(), ToldAtTheEnd::default()),
-            "mpv summary: frames_rendered=0 opengl_errors=0 volume=unknown mpv_dropped=unknown \
+            "mpv summary: frames_rendered=0 opengl_errors=0 mpv_dropped=unknown \
              received: play=0 pause=0 seek_resting=0 seek_dragging=0 step_forward=0 step_back=0 \
              drag_clip_end=0 sent: pause_yes=0 pause_no=0 seek_exact=0 seek_keyframes=0 \
              frame_step_forward=0 frame_step_back=0"

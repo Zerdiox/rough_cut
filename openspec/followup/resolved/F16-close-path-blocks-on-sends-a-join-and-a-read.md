@@ -7,6 +7,8 @@ capability: recording-playback
 location: crates/roughcut/src/app.rs, crates/rc-player/src/listener.rs, crates/rc-player/src/coordinator.rs
 type: tech-debt
 size: S
+resolved: 2027-01-02
+resolved_by: steady-the-player
 ---
 
 ## What

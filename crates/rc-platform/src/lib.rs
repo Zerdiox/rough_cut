@@ -1,11 +1,12 @@
 #![expect(
     unsafe_code,
-    reason = "Windows loads a DLL from a folder of our choosing, and reads the free space of a disk, only through foreign functions; libmpv is a C library, so each of its functions is a foreign one, called here behind a safe function that makes its arguments valid, and the values it answers with are read through the pointers it hands out, also the picture it gives for a screenshot; libmpv calls back two functions of ours with a pointer we lent it, which is read there; its client API may be used from any thread, which the compiler cannot know and two impls state; libmpv draws through OpenGL, whose functions are foreign ones that need the window's context current, and each is called only with the proof that Slint made it current for its rendering notifier; and Slint cannot check the texture it is lent"
+    reason = "Windows loads a DLL from a folder of our choosing, reads the free space of a disk, and ends a process without what an ordinary exit runs, only through foreign functions; libmpv is a C library, so each of its functions is a foreign one, called here behind a safe function that makes its arguments valid, and the values it answers with are read through the pointers it hands out, also the picture it gives for a screenshot; libmpv calls back two functions of ours with a pointer we lent it, which is read there; its client API may be used from any thread, which the compiler cannot know and two impls state; libmpv draws through OpenGL, whose functions are foreign ones that need the window's context current, and each is called only with the proof that Slint made it current for its rendering notifier; and Slint cannot check the texture it is lent"
 )]
 
 pub mod disk;
 pub mod mpv;
 pub mod opengl;
+pub mod process;
 #[cfg(any(test, feature = "test-support"))]
 pub mod screenshot;
 

@@ -2,28 +2,50 @@ use crate::coordinator::ViewUpdate;
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-#[derive(Debug, Default)]
-pub struct Outbox {
-    waiting: Mutex<Waiting>,
+pub trait Update {
+    fn takes_the_place_of(&self, waiting: &Self) -> bool;
 }
 
-#[derive(Debug, Default)]
-struct Waiting {
-    updates: VecDeque<ViewUpdate>,
+impl Update for ViewUpdate {
+    fn takes_the_place_of(&self, waiting: &Self) -> bool {
+        matches!(
+            (waiting, self),
+            (Self::Position { .. }, Self::Position { .. })
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct Outbox<U> {
+    waiting: Mutex<Waiting<U>>,
+}
+
+#[derive(Debug)]
+struct Waiting<U> {
+    updates: VecDeque<U>,
     the_window_was_asked_to_take_them: bool,
 }
 
-impl Outbox {
+impl<U> Default for Outbox<U> {
+    fn default() -> Self {
+        Self {
+            waiting: Mutex::new(Waiting {
+                updates: VecDeque::new(),
+                the_window_was_asked_to_take_them: false,
+            }),
+        }
+    }
+}
+
+impl<U: Update> Outbox<U> {
     pub fn put<E>(
         &self,
-        update: ViewUpdate,
+        update: U,
         ask_the_window_to_take_them: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
         let mut waiting = self.waiting();
-        match (waiting.updates.back_mut(), &update) {
-            (Some(newest @ ViewUpdate::Position { .. }), ViewUpdate::Position { .. }) => {
-                *newest = update;
-            }
+        match waiting.updates.back_mut() {
+            Some(newest) if update.takes_the_place_of(newest) => *newest = update,
             _ => waiting.updates.push_back(update),
         }
         if waiting.the_window_was_asked_to_take_them {
@@ -35,13 +57,13 @@ impl Outbox {
             .inspect_err(|_unasked| self.waiting().the_window_was_asked_to_take_them = false)
     }
 
-    pub fn take_all(&self) -> Vec<ViewUpdate> {
+    pub fn take_all(&self) -> Vec<U> {
         let mut waiting = self.waiting();
         waiting.the_window_was_asked_to_take_them = false;
         waiting.updates.drain(..).collect()
     }
 
-    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+    fn waiting(&self) -> MutexGuard<'_, Waiting<U>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -61,7 +83,7 @@ mod tests {
         }
     }
 
-    fn put_counting_the_asks(outbox: &Outbox, update: ViewUpdate, asks: &Cell<u32>) {
+    fn put_counting_the_asks(outbox: &Outbox<ViewUpdate>, update: ViewUpdate, asks: &Cell<u32>) {
         outbox
             .put(update, || {
                 asks.set(asks.get() + 1);

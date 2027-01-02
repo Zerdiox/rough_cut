@@ -1,7 +1,6 @@
 use crate::volume::Volume;
 use rc_platform::mpv::{self, code};
 
-const FULL_VOLUME_OF_LIBMPV: f32 = 100.0;
 const YES: &str = "yes";
 const NO: &str = "no";
 const VIDEO_OUTPUT: &str = "vo";
@@ -55,10 +54,7 @@ pub fn at_start(volume: Volume) -> Vec<StartOption> {
         always("idle", YES),
         always("keep-open", YES),
         always("pause", YES),
-        always(
-            "volume",
-            &volume.applied_to(FULL_VOLUME_OF_LIBMPV).to_string(),
-        ),
+        always("volume", &volume.for_libmpv().to_string()),
     ]
 }
 
@@ -116,7 +112,7 @@ mod tests {
             .collect()
     }
 
-    fn volume_asked_of_libmpv(level: f32) -> String {
+    fn level_asked_of_libmpv(level: f32) -> String {
         at_start(Volume::new(level).unwrap())
             .into_iter()
             .find(|option| option.name == "volume")
@@ -189,10 +185,10 @@ mod tests {
 
     #[test]
     fn the_volume_given_from_nothing_to_one_is_asked_of_libmpv_from_nothing_to_a_hundred() {
-        assert_eq!(volume_asked_of_libmpv(0.0), "0");
-        assert_eq!(volume_asked_of_libmpv(0.25), "25");
-        assert_eq!(volume_asked_of_libmpv(0.5), "50");
-        assert_eq!(volume_asked_of_libmpv(1.0), "100");
+        assert_eq!(level_asked_of_libmpv(0.0), "0");
+        assert_eq!(level_asked_of_libmpv(0.25), "25");
+        assert_eq!(level_asked_of_libmpv(0.5), "50");
+        assert_eq!(level_asked_of_libmpv(1.0), "100");
     }
 
     #[test]

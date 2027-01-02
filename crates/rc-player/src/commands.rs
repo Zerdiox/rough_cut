@@ -7,7 +7,8 @@ pub mod property {
     pub const END_REACHED: &str = "eof-reached";
     pub const FRAMES_DROPPED: &str = "frame-drop-count";
     pub const SEEKING: &str = "seeking";
-    pub const VOLUME: &str = "volume";
+    pub const ENTRY_JUST_LOADED: &str = "playlist/0/id";
+    pub const WIDTH_OF_THE_DECODED_PICTURE: &str = "video-dec-params/w";
     pub const NEWEST_SEEK: &str = "user-data/roughcut-newest-seek";
 }
 
@@ -40,6 +41,13 @@ pub fn to_load(recording: &Path) -> Result<ToLibmpv, NameNotUtf8> {
         name: "loadfile",
         arguments: vec![name.to_owned()],
     })
+}
+
+pub fn to_unload() -> ToLibmpv {
+    ToLibmpv::Command {
+        name: "stop",
+        arguments: Vec::new(),
+    }
 }
 
 pub fn to_quit() -> ToLibmpv {
@@ -116,6 +124,7 @@ mod tests {
     use super::transport::{Transport, for_transport};
     use super::{
         NameNotUtf8, Observation, ToLibmpv, observations_the_window_needs, to_load, to_quit,
+        to_unload,
     };
     use rc_platform::mpv::Format;
     use std::ffi::OsString;
@@ -243,6 +252,11 @@ mod tests {
             property: "user-data/roughcut-newest-seek",
             told_as: Format::Int64,
         }));
+    }
+
+    #[test]
+    fn a_recording_is_unloaded_by_stopping_it() {
+        assert_eq!(to_unload(), command("stop", &[]));
     }
 
     #[test]

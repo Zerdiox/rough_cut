@@ -20,6 +20,30 @@ SHALL say how to open a recording.
 - **THEN** a message names the file and says it could not be opened, and the window says how to
   open a recording
 
+#### Scenario: A recording whose sound plays but whose picture cannot be shown
+- **WHEN** the user chooses a recording of which RoughCut can play the sound but cannot show the
+  picture
+- **THEN** it is not played with its sound alone: a message names the file and says it could not
+  be opened, and the recording that was open is shown again, paused on the frame where it stood;
+  with nothing open before, the window says how to open a recording
+
+#### Scenario: A file chosen while another was still loading
+- **WHEN** the user chooses a second file before the first one chosen has shown its first frame,
+  and the second has video in it but RoughCut turns out not to be able to play it
+- **THEN** a message names the second file, and the recording that was last shown is shown again,
+  paused on the frame where it stood; with none shown before, the window says how to open a
+  recording
+
+#### Scenario: The recording that was open will not open again either
+- **WHEN** the user chooses a file that will not play, and the recording that was open cannot be
+  shown again either
+- **THEN** the message names the file the user chose, and the window says how to open a recording
+
+#### Scenario: A recording that stops playing after it was shown
+- **WHEN** a recording that was opened and shown can later no longer be played
+- **THEN** a message names it and says it could not be opened, and the window says how to open a
+  recording
+
 ### Requirement: Another recording starts clean
 Opening another recording SHALL show that recording's first frame, paused, with the time at
 00:00:00.000, whatever the recording before it was doing. Neither the picture, the time nor the

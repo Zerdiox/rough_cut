@@ -18,11 +18,9 @@ const WITHOUT_AN_END: f64 = -1.0;
 pub mod code {
     use libmpv2_sys as sys;
 
-    pub const EVENT_QUEUE_FULL: i32 = sys::mpv_error_MPV_ERROR_EVENT_QUEUE_FULL;
     pub const OPTION_NOT_FOUND: i32 = sys::mpv_error_MPV_ERROR_OPTION_NOT_FOUND;
     pub const OPTION_FORMAT: i32 = sys::mpv_error_MPV_ERROR_OPTION_FORMAT;
     pub const OPTION_ERROR: i32 = sys::mpv_error_MPV_ERROR_OPTION_ERROR;
-    pub const PROPERTY_NOT_FOUND: i32 = sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND;
     pub const PROPERTY_UNAVAILABLE: i32 = sys::mpv_error_MPV_ERROR_PROPERTY_UNAVAILABLE;
     pub const PROPERTY_ERROR: i32 = sys::mpv_error_MPV_ERROR_PROPERTY_ERROR;
     pub const COMMAND: i32 = sys::mpv_error_MPV_ERROR_COMMAND;
@@ -96,12 +94,15 @@ pub enum EndOfFile {
     ForAnotherReason,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaylistEntry(pub i64);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Shutdown,
-    StartFile,
+    StartFile(PlaylistEntry),
     FileLoaded,
-    EndFile(EndOfFile),
+    EndFile(PlaylistEntry, EndOfFile),
     Seek,
     PlaybackRestart,
     PropertyChange { name: String, change: PropertyData },
@@ -283,6 +284,20 @@ impl Commands {
         Ok(answer)
     }
 
+    pub fn whole_number_of(&self, property: &str) -> Result<i64, Error> {
+        let property = for_libmpv(property)?;
+        let mut answer = 0_i64;
+        done(unsafe {
+            sys::mpv_get_property(
+                self.handle(),
+                property.as_ptr(),
+                sys::mpv_format_MPV_FORMAT_INT64,
+                (&raw mut answer).cast(),
+            )
+        })?;
+        Ok(answer)
+    }
+
     pub fn observe(&self, property: &str, told_as: Format) -> Result<(), Error> {
         let property = for_libmpv(property)?;
         done(unsafe {
@@ -345,7 +360,12 @@ fn read(event: &sys::mpv_event) -> Option<Result<Event, Error>> {
     }
     Some(match event.event_id {
         sys::mpv_event_id_MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
-        sys::mpv_event_id_MPV_EVENT_START_FILE => Ok(Event::StartFile),
+        sys::mpv_event_id_MPV_EVENT_START_FILE => {
+            let start = unsafe { event.data.cast::<sys::mpv_event_start_file>().as_ref() };
+            Ok(start.map_or(Event::Other, |start| {
+                Event::StartFile(PlaylistEntry(start.playlist_entry_id))
+            }))
+        }
         sys::mpv_event_id_MPV_EVENT_FILE_LOADED => Ok(Event::FileLoaded),
         sys::mpv_event_id_MPV_EVENT_SEEK => Ok(Event::Seek),
         sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART => Ok(Event::PlaybackRestart),
@@ -363,10 +383,14 @@ fn read(event: &sys::mpv_event) -> Option<Result<Event, Error>> {
 }
 
 fn end_of_file(end: &sys::mpv_event_end_file) -> Event {
+    Event::EndFile(PlaylistEntry(end.playlist_entry_id), why_it_ended(end))
+}
+
+fn why_it_ended(end: &sys::mpv_event_end_file) -> EndOfFile {
     if end.error < 0 {
-        return Event::EndFile(EndOfFile::Failed(Error::Code(end.error)));
+        return EndOfFile::Failed(Error::Code(end.error));
     }
-    Event::EndFile(match end.reason {
+    match end.reason {
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF => EndOfFile::ReachedItsEnd,
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP => EndOfFile::Stopped,
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_QUIT => EndOfFile::Quit,
@@ -375,7 +399,7 @@ fn end_of_file(end: &sys::mpv_event_end_file) -> Event {
         }
         sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT => EndOfFile::Redirected,
         _ => EndOfFile::ForAnotherReason,
-    })
+    }
 }
 
 fn property_change(property: &sys::mpv_event_property) -> Event {
@@ -629,8 +653,8 @@ impl RenderContext {
 #[cfg(test)]
 mod tests {
     use super::{
-        EndOfFile, Error, Event, InOrder, NotStarted, PINNED_VERSION, PropertyData, RenderCalls,
-        UpdateCallback, code, read, refuse_any_build_but_the_pinned_one,
+        EndOfFile, Error, Event, InOrder, NotStarted, PINNED_VERSION, PlaylistEntry, PropertyData,
+        RenderCalls, UpdateCallback, code, read, refuse_any_build_but_the_pinned_one,
     };
     use crate::opengl::Target;
     use libmpv2_sys as sys;
@@ -914,7 +938,6 @@ mod tests {
     fn events_without_anything_attached_are_told_by_their_kind() {
         for (id, told) in [
             (sys::mpv_event_id_MPV_EVENT_SHUTDOWN, Event::Shutdown),
-            (sys::mpv_event_id_MPV_EVENT_START_FILE, Event::StartFile),
             (sys::mpv_event_id_MPV_EVENT_FILE_LOADED, Event::FileLoaded),
             (sys::mpv_event_id_MPV_EVENT_SEEK, Event::Seek),
             (
@@ -932,6 +955,16 @@ mod tests {
     }
 
     #[test]
+    fn a_start_or_an_end_of_a_file_that_names_no_entry_is_told_as_nothing_known() {
+        for id in [
+            sys::mpv_event_id_MPV_EVENT_START_FILE,
+            sys::mpv_event_id_MPV_EVENT_END_FILE,
+        ] {
+            assert_eq!(read(&event(id, 0, ptr::null_mut())), Some(Ok(Event::Other)));
+        }
+    }
+
+    #[test]
     fn an_error_attached_to_an_event_is_told_as_that_error() {
         let failed = event(
             sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART,
@@ -940,6 +973,41 @@ mod tests {
         );
 
         assert_eq!(read(&failed), Some(Err(Error::Code(code::PROPERTY_ERROR))));
+    }
+
+    #[test]
+    fn a_file_that_started_is_told_with_its_entry_in_the_playlist() {
+        let mut started = sys::mpv_event_start_file {
+            playlist_entry_id: 7,
+        };
+        let told_by_libmpv = event(
+            sys::mpv_event_id_MPV_EVENT_START_FILE,
+            0,
+            (&raw mut started).cast(),
+        );
+
+        assert_eq!(
+            read(&told_by_libmpv),
+            Some(Ok(Event::StartFile(PlaylistEntry(7))))
+        );
+    }
+
+    #[test]
+    fn a_file_that_ended_is_told_with_its_entry_in_the_playlist() {
+        let mut ended = sys::mpv_event_end_file {
+            playlist_entry_id: 7,
+            ..end_of_file(sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP, 0)
+        };
+        let told_by_libmpv = event(
+            sys::mpv_event_id_MPV_EVENT_END_FILE,
+            0,
+            (&raw mut ended).cast(),
+        );
+
+        assert_eq!(
+            read(&told_by_libmpv),
+            Some(Ok(Event::EndFile(PlaylistEntry(7), EndOfFile::Stopped)))
+        );
     }
 
     #[test]
@@ -969,7 +1037,10 @@ mod tests {
                 (&raw mut ended).cast(),
             );
 
-            assert_eq!(read(&told_by_libmpv), Some(Ok(Event::EndFile(told))));
+            assert_eq!(
+                read(&told_by_libmpv),
+                Some(Ok(Event::EndFile(PlaylistEntry(1), told)))
+            );
         }
     }
 
@@ -987,9 +1058,10 @@ mod tests {
 
         assert_eq!(
             read(&told_by_libmpv),
-            Some(Ok(Event::EndFile(EndOfFile::Failed(Error::Code(
-                code::UNKNOWN_FORMAT
-            )))))
+            Some(Ok(Event::EndFile(
+                PlaylistEntry(1),
+                EndOfFile::Failed(Error::Code(code::UNKNOWN_FORMAT))
+            )))
         );
     }
 

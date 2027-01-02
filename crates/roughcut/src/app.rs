@@ -1,3 +1,5 @@
+mod ending;
+mod watchdog;
 mod with_libmpv;
 
 use crate::arguments::Arguments;
@@ -5,18 +7,19 @@ use crate::ui::{MainWindow, TimelineClip, TimelineMarker};
 use rc_player as mpv;
 use rc_player::asked::{Command, Sought};
 use rc_player::clips::{CLIP_WITH_THE_DRAGGABLE_END, Clip, Colour, Marker};
-use rc_player::coordinator::Arrived;
+use rc_player::coordinator::{Arrived, ViewUpdate};
 use rc_player::ended::Closing;
+use rc_player::outbox::Update;
 use rc_player::timing::timecode;
 use rc_tools::probe;
-use slint::{Color, ComponentHandle, Model, ModelRc, SetRenderingNotifierError, VecModel};
+use slint::{
+    Color, ComponentHandle, Model, ModelRc, SetRenderingNotifierError, SharedString, VecModel,
+};
 use std::fmt;
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
-
-const COMMANDS_WAITING_AT_MOST: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -32,10 +35,17 @@ pub enum Error {
     WindowUnreachable(#[from] slint::EventLoopError),
     #[error("the thread that listens to libmpv could not be started: {0}")]
     ListenerNotStarted(io::Error),
+    #[error("the thread that ends RoughCut when it does not end in time could not be started: {0}")]
+    WatchdogNotStarted(io::Error),
     #[error("{0}")]
     CouldNotGetReady(String),
     #[error("the coordinator thread panicked")]
     CoordinatorPanicked,
+    #[error(
+        "the player, or making its tools ready, did not end in time after the window closed, so \
+         RoughCut ends without waiting any longer"
+    )]
+    PlayerDidNotEnd,
     #[error("the window could not be hidden: {0}")]
     WindowNotHidden(slint::PlatformError),
     #[error("the window cannot be made to draw with OpenGL, which libmpv needs: {0}")]
@@ -86,6 +96,23 @@ fn first_failure(
     first.map_or(Ok(()), Err)
 }
 
+fn told_as_a_later_failure(later: &Error) -> String {
+    format!("also failed: {later}")
+}
+
+fn every_failure(
+    ran: Result<(), slint::PlatformError>,
+    played: Result<(), Error>,
+    hidden: Result<(), slint::PlatformError>,
+) -> String {
+    let mut told = Vec::new();
+    let first = first_failure(ran, played, hidden, |later| {
+        told.push(told_as_a_later_failure(&later));
+    });
+    told.extend(first.err().map(|first| first.to_string()));
+    told.join("\n")
+}
+
 #[derive(Debug, Clone, Copy)]
 struct CloseTimings {
     run_returned_at: Instant,
@@ -115,10 +142,9 @@ impl fmt::Display for CloseTimings {
         write!(
             line,
             "close timings: window_hidden_and_dropped_ms={} coordinator_saw_the_close_ms={} \
-             session_dropped_ms={} coordinator_thread_finished_ms={} join_returned_ms={}",
+             coordinator_thread_finished_ms={} join_returned_ms={}",
             self.milliseconds_until(Some(self.window_hidden_and_dropped_at)),
             self.milliseconds_until(closing.map(|closing| closing.served_until)),
-            self.milliseconds_until(closing.map(|closing| closing.all_let_go_at)),
             self.milliseconds_until(Some(self.coordinator_finished_at)),
             self.milliseconds_until(Some(self.join_returned_at))
         )
@@ -139,33 +165,34 @@ fn time_of(milliseconds: i64) -> Duration {
     Duration::from_millis(milliseconds.max(0).unsigned_abs())
 }
 
-fn pixels_of(viewer_width: i32) -> u32 {
-    viewer_width.max(0).unsigned_abs()
-}
-
 struct AskedByTheWindow {
     queue: SyncSender<Arrived>,
+    tell_that_the_window_closes: Box<dyn Fn()>,
 }
 
 impl Drop for AskedByTheWindow {
     fn drop(&mut self) {
-        drop(self.queue.send(Arrived::TheWindowCloses));
+        (self.tell_that_the_window_closes)();
     }
 }
 
-fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>) {
-    let commands = Rc::new(AskedByTheWindow { queue });
-    let sending = |command_at: fn(u32) -> Command| {
+fn send_what_the_window_asks(
+    window: &MainWindow,
+    queue: SyncSender<Arrived>,
+    tell_that_the_window_closes: impl Fn() + 'static,
+) {
+    let commands = Rc::new(AskedByTheWindow {
+        queue,
+        tell_that_the_window_closes: Box::new(tell_that_the_window_closes),
+    });
+    let sending = |command: Command| {
         let commands = Rc::clone(&commands);
-        move |viewer_width| send_or_quit(&commands.queue, command_at(pixels_of(viewer_width)))
+        move || send_or_quit(&commands.queue, command)
     };
-    window.on_play(sending(|viewer_width| Command::Play { viewer_width }));
-    window.on_step_back(sending(|viewer_width| Command::StepBack { viewer_width }));
-    window.on_step_forward(sending(|viewer_width| Command::StepForward {
-        viewer_width,
-    }));
-    let pause = Rc::clone(&commands);
-    window.on_pause(move || send_or_quit(&pause.queue, Command::Pause));
+    window.on_play(sending(Command::Play));
+    window.on_step_back(sending(Command::StepBack));
+    window.on_step_forward(sending(Command::StepForward));
+    window.on_pause(sending(Command::Pause));
     let drags = Rc::clone(&commands);
     window.on_drag_clip_end(move |clip, to| {
         let drag = Command::DragClipEnd {
@@ -174,10 +201,9 @@ fn send_what_the_window_asks(window: &MainWindow, queue: SyncSender<Arrived>) {
         };
         queued_or_quit(&drags.queue, drag).is_ok()
     });
-    window.on_seek(move |to, viewer_width, while_dragging| {
+    window.on_seek(move |to, while_dragging| {
         let seek = Command::Seek {
             to: time_of(to),
-            viewer_width: pixels_of(viewer_width),
             sought: sought(while_dragging),
         };
         queued_or_quit(&commands.queue, seek).is_ok()
@@ -211,11 +237,74 @@ fn queued_or_quit(commands: &SyncSender<Arrived>, command: Command) -> Result<()
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LengthAndFrames {
+    length: i64,
+    seconds_between_frames: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ForTheWindow {
+    Opens(LengthAndFrames),
+    GoesBackTo(LengthAndFrames),
+    CouldNotBeOpened(String),
+    NothingIsOpen,
+    Shown(ViewUpdate),
+}
+
+impl Update for ForTheWindow {
+    fn takes_the_place_of(&self, waiting: &Self) -> bool {
+        match (self, waiting) {
+            (Self::Shown(update), Self::Shown(waiting)) => update.takes_the_place_of(waiting),
+            _ => false,
+        }
+    }
+}
+
+fn put_in(window: &MainWindow, told: ForTheWindow) {
+    match told {
+        ForTheWindow::Opens(recording) => {
+            window.set_what_could_not_be_opened(SharedString::default());
+            put_the_recording_in(window, recording);
+        }
+        ForTheWindow::GoesBackTo(recording) => put_the_recording_in(window, recording),
+        ForTheWindow::CouldNotBeOpened(said) => window.set_what_could_not_be_opened(said.into()),
+        ForTheWindow::NothingIsOpen => window.set_a_recording_is_open(false),
+        ForTheWindow::Shown(update) => put_the_update_in(window, update),
+    }
+}
+
+fn put_the_recording_in(window: &MainWindow, recording: LengthAndFrames) {
+    window.set_length(recording.length);
+    window.set_seconds_between_frames(recording.seconds_between_frames);
+    window.invoke_forget_what_was_sought();
+    put_the_time_in(window, Duration::ZERO);
+    window.set_the_first_frame_is_shown(false);
+    window.set_a_recording_is_open(true);
+}
+
+fn put_the_update_in(window: &MainWindow, update: ViewUpdate) {
+    match update {
+        ViewUpdate::Transport { playing } => window.set_playing(playing),
+        ViewUpdate::Position {
+            time,
+            a_newer_one_is_wanted,
+        } => put_the_position_in(window, time, a_newer_one_is_wanted),
+        ViewUpdate::SeekTaken => window.invoke_the_seek_was_answered(),
+        ViewUpdate::Marks { markers, clips } => put_the_marks_in(window, &markers, &clips),
+        ViewUpdate::ClipDragged { clip, now } => put_the_dragged_clip_in(window, clip, now),
+    }
+}
+
 fn put_the_position_in(window: &MainWindow, time: Duration, a_newer_one_is_wanted: bool) {
     window.set_the_first_frame_is_shown(true);
+    put_the_time_in(window, time);
+    window.invoke_a_picture_arrived(a_newer_one_is_wanted);
+}
+
+fn put_the_time_in(window: &MainWindow, time: Duration) {
     window.set_time(timecode(time).into());
     window.set_position(milliseconds_of(time));
-    window.invoke_a_picture_arrived(a_newer_one_is_wanted);
 }
 
 fn put_the_marks_in(window: &MainWindow, markers: &[Marker], clips: &[Clip]) {
@@ -266,24 +355,28 @@ fn colour_of(colour: Colour) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMANDS_WAITING_AT_MOST, CloseTimings, Error, colour_of, first_failure,
-        put_the_dragged_clip_in, put_the_marks_in, put_the_position_in, send_what_the_window_asks,
-        show_until_closed,
+        CloseTimings, Error, ForTheWindow, LengthAndFrames, colour_of, every_failure,
+        first_failure, put_in, put_the_dragged_clip_in, put_the_marks_in, put_the_position_in,
+        send_what_the_window_asks, show_until_closed,
     };
     use crate::ui::{MainWindow, Palette, Stage, TimelineClip};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+    use rc_player::arrivals::{self, Arrivals, WAITING_AT_MOST};
     use rc_player::asked::{Command, Sought};
     use rc_player::clips::{Clip, Colour, Marker};
-    use rc_player::coordinator::Arrived;
+    use rc_player::coordinator::{Arrived, ViewUpdate};
     use rc_player::ended::Closing;
+    use rc_player::outbox::Outbox;
     use slint::platform::{PointerEventButton, WindowEvent};
     use slint::{ComponentHandle, Image, LogicalPosition, Model, PlatformError, SharedPixelBuffer};
     use std::cell::Cell;
     use std::collections::HashSet;
     use std::rc::Rc;
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::thread;
     use std::time::{Duration, Instant};
 
+    const LONGEST_WAIT_FOR_WHAT_SHOULD_NOT_WAIT: Duration = Duration::from_secs(5);
     const ZOOMED_IN: f32 = 20.0;
     const A_PIXEL_AND_A_HALF: f32 = 1.5;
     const SECONDS_IN_THE_WINDOW: f32 = 60.0;
@@ -294,19 +387,22 @@ mod tests {
         static WINDOWS_WITHOUT_A_SCREEN: () = i_slint_backend_testing::init_no_event_loop();
     }
 
-    struct Asked(Receiver<Arrived>);
+    struct Asked(Arrivals);
 
     impl Asked {
         fn try_iter(&self) -> impl Iterator<Item = Command> + '_ {
-            self.0.try_iter().filter_map(|arrived| match arrived {
-                Arrived::Asked(command) => Some(command),
-                _ => None,
-            })
+            self.0
+                .queue_for_tests()
+                .try_iter()
+                .filter_map(|arrived| match arrived {
+                    Arrived::Asked(command) => Some(command),
+                    _ => None,
+                })
         }
 
         fn try_recv(&self) -> Result<Command, TryRecvError> {
             loop {
-                if let Arrived::Asked(command) = self.0.try_recv()? {
+                if let Arrived::Asked(command) = self.0.queue_for_tests().try_recv()? {
                     return Ok(command);
                 }
             }
@@ -314,8 +410,8 @@ mod tests {
     }
 
     fn command_stream(window: &MainWindow) -> Asked {
-        let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
-        send_what_the_window_asks(window, queue);
+        let (queue, close, arrivals) = arrivals::queue();
+        send_what_the_window_asks(window, queue, move || close.tell());
         Asked(arrivals)
     }
 
@@ -468,7 +564,7 @@ mod tests {
         commands
             .try_iter()
             .map(|command| match command {
-                Command::Seek { to, sought, .. } => (to, sought),
+                Command::Seek { to, sought } => (to, sought),
                 other => panic!("{other:?} is no seek"),
             })
             .collect()
@@ -558,7 +654,7 @@ mod tests {
     }
 
     fn fill_the_command_queue_with_pauses(window: &MainWindow) {
-        for _ in 0..COMMANDS_WAITING_AT_MOST {
+        for _ in 0..WAITING_AT_MOST {
             window.invoke_pause();
         }
     }
@@ -651,6 +747,28 @@ mod tests {
     }
 
     #[test]
+    fn every_failure_is_told_on_a_line_of_its_own_and_the_first_one_last() {
+        assert_eq!(
+            every_failure(
+                Err(could_not("run")),
+                Err(Error::CoordinatorPanicked),
+                Err(could_not("hide")),
+            ),
+            "also failed: the coordinator thread panicked\n\
+             also failed: the window could not be hidden: hide\n\
+             the window could not be shown: run"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_stands_alone_is_told_as_the_only_line() {
+        assert_eq!(
+            every_failure(Ok(()), Err(Error::CoordinatorPanicked), Ok(())),
+            "the coordinator thread panicked"
+        );
+    }
+
+    #[test]
     fn nothing_is_reported_when_nothing_failed() {
         let mut later = Vec::new();
 
@@ -671,7 +789,6 @@ mod tests {
             window_hidden_and_dropped_at: after(1_500),
             coordinator_closing: Some(Closing {
                 served_until: after(2_000),
-                all_let_go_at: after(40_250),
             }),
             coordinator_finished_at: after(40_300),
             join_returned_at: after(4_041_000),
@@ -680,7 +797,7 @@ mod tests {
         assert_eq!(
             timings.to_string(),
             "close timings: window_hidden_and_dropped_ms=1.500 coordinator_saw_the_close_ms=2.000 \
-             session_dropped_ms=40.250 coordinator_thread_finished_ms=40.300 \
+             coordinator_thread_finished_ms=40.300 \
              join_returned_ms=4041.000"
         );
     }
@@ -695,7 +812,6 @@ mod tests {
             window_hidden_and_dropped_at: after(31_000),
             coordinator_closing: Some(Closing {
                 served_until: coordinator_started_closing_at,
-                all_let_go_at: after(20_500),
             }),
             coordinator_finished_at: after(30_000),
             join_returned_at: after(31_250),
@@ -704,13 +820,13 @@ mod tests {
         assert_eq!(
             timings.to_string(),
             "close timings: window_hidden_and_dropped_ms=1.000 coordinator_saw_the_close_ms=-30.000 \
-             session_dropped_ms=-9.500 coordinator_thread_finished_ms=0.000 \
+             coordinator_thread_finished_ms=0.000 \
              join_returned_ms=1.250"
         );
     }
 
     #[test]
-    fn a_coordinator_that_never_played_has_no_times_for_the_close_and_the_session() {
+    fn a_coordinator_that_never_played_has_no_time_for_the_close() {
         let run_returned_at = Instant::now();
         let timings = CloseTimings {
             run_returned_at,
@@ -723,7 +839,7 @@ mod tests {
         assert_eq!(
             timings.to_string(),
             "close timings: window_hidden_and_dropped_ms=0.000 coordinator_saw_the_close_ms=none \
-             session_dropped_ms=none coordinator_thread_finished_ms=0.000 join_returned_ms=0.000"
+             coordinator_thread_finished_ms=0.000 join_returned_ms=0.000"
         );
     }
 
@@ -751,10 +867,7 @@ mod tests {
         the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
 
         let sent: Vec<Command> = commands.try_iter().collect();
-        assert!(
-            matches!(sent.as_slice(), [Command::Play { .. }]),
-            "{sent:?}"
-        );
+        assert!(matches!(sent.as_slice(), [Command::Play]), "{sent:?}");
     }
 
     #[test]
@@ -828,7 +941,7 @@ mod tests {
         assert!(
             matches!(
                 stepped.as_slice(),
-                [Command::StepForward { .. }, Command::StepBack { .. }]
+                [Command::StepForward, Command::StepBack]
             ),
             "{stepped:?}"
         );
@@ -845,7 +958,7 @@ mod tests {
         assert!(
             matches!(
                 stepped.as_slice(),
-                [Command::StepBack { .. }, Command::StepForward { .. }]
+                [Command::StepBack, Command::StepForward]
             ),
             "{stepped:?}"
         );
@@ -1149,7 +1262,7 @@ mod tests {
         );
         assert!(matches!(
             commands.try_iter().collect::<Vec<_>>().as_slice(),
-            [Command::Play { .. }]
+            [Command::Play]
         ));
     }
 
@@ -1189,6 +1302,260 @@ mod tests {
         assert_eq!(can_be_used(&window, "Open"), Some(true));
     }
 
+    const TWO_MINUTES_AT_25_FRAMES: LengthAndFrames = LengthAndFrames {
+        length: 120_000,
+        seconds_between_frames: 0.04,
+    };
+    const A_FILE_COULD_NOT_BE_OPENED: &str = "notes.mp4 could not be opened.";
+
+    fn hints_how_to_open_a_recording(window: &MainWindow) -> usize {
+        ElementHandle::find_by_accessible_label(window, "How to open a recording").count()
+    }
+
+    #[test]
+    fn going_back_to_a_recording_keeps_the_message_and_keeps_a_recording_open() {
+        let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+
+        put_in(
+            &window,
+            ForTheWindow::CouldNotBeOpened(A_FILE_COULD_NOT_BE_OPENED.to_owned()),
+        );
+        put_in(&window, ForTheWindow::GoesBackTo(TWO_MINUTES_AT_25_FRAMES));
+
+        the_one_labelled(&window, A_FILE_COULD_NOT_BE_OPENED);
+        assert_eq!(hints_how_to_open_a_recording(&window), 0);
+        assert_eq!(window.get_length(), 120_000);
+        assert_eq!(can_be_used(&window, "Play"), Some(false));
+        libmpv_tells_its_position(&window, 48_000, false);
+        assert_eq!(can_be_used(&window, "Play"), Some(true));
+        assert_eq!(window.get_time(), "00:00:48.000");
+        the_one_labelled(&window, A_FILE_COULD_NOT_BE_OPENED);
+    }
+
+    #[test]
+    fn opening_a_recording_clears_the_message_that_another_could_not_be_opened() {
+        let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        put_in(
+            &window,
+            ForTheWindow::CouldNotBeOpened(A_FILE_COULD_NOT_BE_OPENED.to_owned()),
+        );
+
+        put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+
+        assert_eq!(window.get_what_could_not_be_opened(), "");
+        assert_eq!(hints_how_to_open_a_recording(&window), 0);
+        assert_eq!(window.get_length(), 120_000);
+    }
+
+    #[test]
+    fn with_nothing_left_open_the_message_stays_and_the_window_says_how_to_open_a_recording() {
+        let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+
+        put_in(
+            &window,
+            ForTheWindow::CouldNotBeOpened(A_FILE_COULD_NOT_BE_OPENED.to_owned()),
+        );
+        put_in(&window, ForTheWindow::NothingIsOpen);
+
+        the_one_labelled(&window, A_FILE_COULD_NOT_BE_OPENED);
+        assert_eq!(hints_how_to_open_a_recording(&window), 1);
+    }
+
+    #[test]
+    fn what_waits_for_the_window_about_one_recording_stays_before_the_opening_of_the_next() {
+        let waiting = Outbox::default();
+        let position = |seconds| {
+            ForTheWindow::Shown(ViewUpdate::Position {
+                time: Duration::from_secs(seconds),
+                a_newer_one_is_wanted: false,
+            })
+        };
+        let opens = ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES);
+
+        for update in [position(47), position(48), opens.clone(), position(0)] {
+            waiting.put(update, || Ok::<(), PlatformError>(())).unwrap();
+        }
+
+        assert_eq!(waiting.take_all(), [position(48), opens, position(0)]);
+    }
+
+    fn another_recording_is_opened_and_shows_its_first_frame(window: &MainWindow) {
+        put_in(window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+        libmpv_tells_its_position(window, 0, false);
+    }
+
+    fn the_first_position_arrives(window: &MainWindow) {
+        put_in(
+            window,
+            ForTheWindow::Shown(ViewUpdate::Position {
+                time: Duration::ZERO,
+                a_newer_one_is_wanted: false,
+            }),
+        );
+    }
+
+    fn a_window_showing_the_picture_of_a_recording() -> MainWindow {
+        let (window, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+        the_first_position_arrives(&window);
+        assert_the_picture_is_shown(&window);
+        window
+    }
+
+    #[track_caller]
+    fn assert_the_picture_is_shown(window: &MainWindow) {
+        assert!(window.get_the_picture_is_shown());
+        assert_eq!(all_called(window, "picture").len(), 1, "pictures shown");
+    }
+
+    #[track_caller]
+    fn assert_no_picture_is_shown(window: &MainWindow) {
+        assert!(!window.get_the_picture_is_shown());
+        assert_eq!(all_called(window, "picture").len(), 0, "pictures shown");
+    }
+
+    fn assert_no_picture_is_shown_until_the_first_position_arrives(told: ForTheWindow) {
+        let window = a_window_showing_the_picture_of_a_recording();
+
+        put_in(&window, told);
+        put_in(
+            &window,
+            ForTheWindow::Shown(ViewUpdate::Transport { playing: false }),
+        );
+
+        assert_no_picture_is_shown(&window);
+        the_first_position_arrives(&window);
+        assert_the_picture_is_shown(&window);
+    }
+
+    #[test]
+    fn when_another_recording_is_opened_no_picture_is_shown_until_its_first_position_arrives() {
+        assert_no_picture_is_shown_until_the_first_position_arrives(ForTheWindow::Opens(
+            TWO_MINUTES_AT_25_FRAMES,
+        ));
+    }
+
+    #[test]
+    fn when_a_recording_is_gone_back_to_no_picture_is_shown_until_its_first_position_arrives() {
+        assert_no_picture_is_shown_until_the_first_position_arrives(ForTheWindow::GoesBackTo(
+            TWO_MINUTES_AT_25_FRAMES,
+        ));
+    }
+
+    #[test]
+    fn with_no_recording_open_no_picture_is_shown() {
+        let (never_opened, _commands, _times_open_was_asked) = a_window_at(Stage::Ready);
+        assert_no_picture_is_shown(&never_opened);
+
+        let window = a_window_showing_the_picture_of_a_recording();
+        put_in(&window, ForTheWindow::NothingIsOpen);
+
+        assert_no_picture_is_shown(&window);
+    }
+
+    #[test]
+    fn while_about_is_shown_no_picture_is_shown() {
+        let window = a_window_showing_the_picture_of_a_recording();
+
+        the_one_labelled(&window, "About").mock_single_click(PointerEventButton::Left);
+        assert_no_picture_is_shown(&window);
+
+        the_one_labelled(&window, "Back").mock_single_click(PointerEventButton::Left);
+        assert_the_picture_is_shown(&window);
+    }
+
+    #[test]
+    fn a_seek_that_waits_when_another_recording_is_opened_never_reaches_that_one() {
+        let (window, commands) = a_minute_long_window_and_its_commands();
+        let timeline = the_one_labelled(&window, "Timeline");
+        timeline.set_accessible_value("10");
+        timeline.set_accessible_value("20");
+        assert_eq!(times_sought(&commands), [seconds(10)]);
+
+        another_recording_is_opened_and_shows_its_first_frame(&window);
+        the_coordinator_takes_the_seek(&window);
+
+        assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
+    }
+
+    #[test]
+    fn a_seek_in_another_recording_does_not_wait_for_the_answer_to_one_in_the_recording_before() {
+        let (window, commands) = a_minute_long_window_and_its_commands();
+        let timeline = the_one_labelled(&window, "Timeline");
+        timeline.set_accessible_value("10");
+        assert_eq!(times_sought(&commands), [seconds(10)]);
+
+        another_recording_is_opened_and_shows_its_first_frame(&window);
+        timeline.set_accessible_value("30");
+
+        assert_eq!(times_sought(&commands), [seconds(30)]);
+    }
+
+    #[test]
+    fn when_another_recording_is_opened_the_time_and_the_playhead_leave_the_recording_before() {
+        let (window, _commands) = a_minute_long_window_and_its_commands();
+        libmpv_tells_its_position(&window, 15_000, false);
+        the_one_labelled(&window, "Timeline").set_accessible_value("48");
+        assert_the_playhead_stands_at_second(&window, 48.0);
+
+        put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+
+        assert_the_playhead_stands_at_second(&window, 0.0);
+        assert_eq!(window.get_time(), "00:00:00.000");
+        libmpv_tells_its_position(&window, 0, false);
+        assert_the_playhead_stands_at_second(&window, 0.0);
+    }
+
+    #[test]
+    fn a_drag_held_while_another_recording_is_opened_moves_nothing_in_that_one() {
+        let (window, commands) = a_minute_long_window_that_rests_exactly_and_its_commands();
+        press_the_strip_at_second(&window, 10.0);
+        the_coordinator_takes_the_seek(&window);
+        assert_eq!(seeks_sent(&commands).len(), 1);
+
+        another_recording_is_opened_and_shows_its_first_frame(&window);
+        assert_the_playhead_stands_at_second(&window, 0.0);
+        move_the_pointer_to_second(&window, 30.0);
+        release_the_pointer_at_second(&window, 30.0);
+
+        assert_the_playhead_stands_at_second(&window, 0.0);
+        assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
+    }
+
+    #[test]
+    fn a_drag_still_held_while_another_recording_loads_moves_nothing_in_that_one() {
+        let (window, commands) = a_minute_long_window_that_rests_exactly_and_its_commands();
+        press_the_strip_at_second(&window, 10.0);
+        the_coordinator_takes_the_seek(&window);
+        assert_eq!(seeks_sent(&commands).len(), 1);
+
+        put_in(&window, ForTheWindow::Opens(TWO_MINUTES_AT_25_FRAMES));
+        move_the_pointer_to_second(&window, 20.0);
+        libmpv_tells_its_position(&window, 0, false);
+        move_the_pointer_to_second(&window, 30.0);
+        release_the_pointer_at_second(&window, 30.0);
+
+        assert_the_playhead_stands_at_second(&window, 0.0);
+        assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
+    }
+
+    #[test]
+    fn an_answer_to_a_seek_sends_no_waiting_seek_until_the_recording_can_be_used_again() {
+        let (window, commands) = a_minute_long_window_and_its_commands();
+        let timeline = the_one_labelled(&window, "Timeline");
+        timeline.set_accessible_value("10");
+        timeline.set_accessible_value("20");
+        assert_eq!(times_sought(&commands), [seconds(10)]);
+
+        window.set_the_first_frame_is_shown(false);
+        the_coordinator_takes_the_seek(&window);
+        assert_eq!(seeks_sent_within_200_milliseconds(&commands), NO_SEEKS);
+
+        window.set_the_first_frame_is_shown(true);
+        assert_eq!(seeks_sent_within_200_milliseconds(&commands), [seconds(20)]);
+    }
+
     #[test]
     fn about_shows_the_version_and_what_is_built_in_and_back_returns_to_the_recording() {
         let (window, commands, _times_open_was_asked) = a_window_at(Stage::Ready);
@@ -1221,24 +1588,36 @@ mod tests {
     #[test]
     fn a_window_that_is_gone_tells_that_it_closes() {
         let window = window_without_a_screen();
-        let (queue, arrivals) = mpsc::sync_channel(COMMANDS_WAITING_AT_MOST);
-        send_what_the_window_asks(&window, queue);
-        window.set_stage(Stage::Ready);
-        window.set_a_recording_is_open(true);
-        the_one_labelled(&window, "Play").mock_single_click(PointerEventButton::Left);
+        let (queue, close, arrivals) = arrivals::queue();
+        let the_listener_still_has_the_queue = queue.clone();
+        send_what_the_window_asks(&window, queue, move || close.tell());
 
         drop(window);
 
-        let arrived: Vec<Arrived> = arrivals.try_iter().collect();
-        assert!(
-            matches!(
-                arrived.as_slice(),
-                [
-                    Arrived::Asked(Command::Play { .. }),
-                    Arrived::TheWindowCloses
-                ]
-            ),
-            "{arrived:?}"
+        let (tell, told) = mpsc::sync_channel(1);
+        thread::spawn(move || tell.send(arrivals.wait_for_the_next()));
+        assert_eq!(
+            told.recv_timeout(LONGEST_WAIT_FOR_WHAT_SHOULD_NOT_WAIT),
+            Ok(Arrived::TheWindowCloses)
+        );
+        drop(the_listener_still_has_the_queue);
+    }
+
+    #[test]
+    fn a_window_that_goes_while_its_queue_is_full_waits_for_no_room_to_tell_that_it_closes() {
+        let (tell, told) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let (window, Asked(arrivals)) = a_minute_long_window_and_its_commands();
+            fill_the_command_queue_with_pauses(&window);
+
+            drop(window);
+
+            tell.send(arrivals.wait_for_the_next())
+        });
+
+        assert_eq!(
+            told.recv_timeout(LONGEST_WAIT_FOR_WHAT_SHOULD_NOT_WAIT),
+            Ok(Arrived::TheWindowCloses)
         );
     }
 
@@ -1336,7 +1715,7 @@ mod tests {
         the_one_labelled(&window, "Timeline").set_accessible_value("25");
         mock_elapsed_time(Duration::from_millis(100));
         let waiting: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(waiting, [Command::Pause; COMMANDS_WAITING_AT_MOST]);
+        assert_eq!(waiting, [Command::Pause; WAITING_AT_MOST]);
 
         assert_eq!(seeks_sent_within_200_milliseconds(&commands), [seconds(25)]);
     }
@@ -1352,7 +1731,7 @@ mod tests {
         move_the_pointer_to_second(&window, 52.0);
         release_the_pointer_at_second(&window, 52.0);
         let waiting: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(waiting, [Command::Pause; COMMANDS_WAITING_AT_MOST]);
+        assert_eq!(waiting, [Command::Pause; WAITING_AT_MOST]);
 
         let sent_later = seeks_sent_within_200_milliseconds(&commands);
         let a_pixel_and_a_half = time_of_a_pixel_and_a_half(&window, 1.0);
@@ -1690,7 +2069,7 @@ mod tests {
         the_one_labelled(&window, "Clip end").set_accessible_value("25");
         mock_elapsed_time(Duration::from_millis(100));
         let waiting: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(waiting, [Command::Pause; COMMANDS_WAITING_AT_MOST]);
+        assert_eq!(waiting, [Command::Pause; WAITING_AT_MOST]);
 
         let sent_later: Vec<(usize, Duration)> = (0..10)
             .flat_map(|_| {
